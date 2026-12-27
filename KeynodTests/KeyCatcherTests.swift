@@ -74,6 +74,15 @@ final class KeyCatcherTests: XCTestCase {
         }
     }
 
+    func testVercelTokenContainingAnotherProviderShapeIsRecognisedAndRedactedWhole() {
+        let token = key("vcp", "_", String(repeating: "A", count: 31), "-re", "_",
+                        String(repeating: "B", count: 21))
+        XCTAssertEqual(KeyCatcher.detect(token)?.kind, "Vercel Personal Access Token")
+        XCTAssertTrue(KeyCatcher.detect(token)?.value == token, "Recognise the complete token")
+        XCTAssertTrue(KeyCatcher.redact("TOKEN=" + token) == "TOKEN=‹redacted Vercel Personal Access Token›",
+                      "Redact the complete token")
+    }
+
     func testIgnoresTextThatIsNotAWholeVercelPersonalAccessToken() {
         let body = "1234567890abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQ_R"
         for family in ["vci", "vca", "vcr", "vck"] {

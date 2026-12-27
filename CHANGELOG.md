@@ -4,13 +4,19 @@ What changed in each Keynod release. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
 ### Added
 
-- Key Catcher and `keynod scan` recognise Cloudflare user API tokens (`cfut_`). ([#61](https://github.com/OnurrUgur/keynod/issues/61))
-- Key Catcher and `keynod scan` recognise Notion API tokens (`ntn_`). ([#59](https://github.com/OnurrUgur/keynod/issues/59))
-- Key Catcher and `keynod scan` recognise Supabase secret API keys (`sb_secret_`); publishable keys are left alone. ([#58](https://github.com/OnurrUgur/keynod/issues/58))
-- Key Catcher and `keynod scan` recognise Vercel personal access tokens (`vcp_`). ([#60](https://github.com/OnurrUgur/keynod/issues/60))
-- Key Catcher and `keynod scan` recognise GitLab personal, project and group access tokens (`glpat-`). ([#57](https://github.com/OnurrUgur/keynod/issues/57))
+- Key Catcher and `keynod scan` recognise Cloudflare user API tokens (`cfut_`). ([#66](https://github.com/OnurrUgur/keynod/pull/66), by [@alkincakiralar1996](https://github.com/alkincakiralar1996))
+- Key Catcher and `keynod scan` recognise Notion API tokens (`ntn_`). ([#63](https://github.com/OnurrUgur/keynod/pull/63), by [@UgurGuner](https://github.com/UgurGuner))
+- Key Catcher and `keynod scan` recognise Supabase secret API keys (`sb_secret_`); publishable keys are left alone. ([#67](https://github.com/OnurrUgur/keynod/pull/67), by [@alkincakiralar1996](https://github.com/alkincakiralar1996))
+- Key Catcher and `keynod scan` recognise Vercel personal access tokens (`vcp_`). ([#64](https://github.com/OnurrUgur/keynod/pull/64), by [@UgurGuner](https://github.com/UgurGuner))
+- Key Catcher and `keynod scan` recognise GitLab personal, project and group access tokens (`glpat-`). ([#65](https://github.com/OnurrUgur/keynod/pull/65), by [@alkincakiralar1996](https://github.com/alkincakiralar1996))
+
+### Fixed
+
+- A Vercel token containing a shorter key-shaped substring is now recognised and redacted as a whole.
 
 ## [0.4.0] - 2026-12-23
 
@@ -82,7 +88,8 @@ First public release.
 - iPhone Face ID approvals over your private iCloud (Secure Enclave keys, no Keynod server), and Claude Code hooks (`keynod hooks install`) for permission prompts, questions, plan approvals and finished turns while Remote Mode is on.
 - Key Catcher: spots 27 kinds of copied API keys, tokens and PEM private keys locally (no clipboard history) and offers to save them.
 
-[Unreleased]: https://github.com/OnurrUgur/keynod/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/OnurrUgur/keynod/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/OnurrUgur/keynod/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/OnurrUgur/keynod/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OnurrUgur/keynod/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OnurrUgur/keynod/compare/v0.1.0...v0.2.0
