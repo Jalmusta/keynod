@@ -83,6 +83,44 @@ final class KeyCatcherTests: XCTestCase {
                       "Redact the complete token")
     }
 
+    func testProviderTokensContainingOtherRecognisedShapesRemainWhole() {
+        let awsBody = key("AKIA", "0123456789ABCDEF")
+        let samples: [(String, String)] = [
+            (key("glpat", "-", "AAAA-r8", "_", "1234567890abcdefghij",
+                 ".", "01", ".", "012345abc"), "GitLab Access Token"),
+            (key("sb", "_secret_", "xoxb-", "1234567890abcdefg", "_", "0123ab-D"), "Supabase Secret API Key"),
+            (key("sb", "_secret_", awsBody, "ab", "_", "01234567"), "Supabase Secret API Key"),
+            (key("ntn", "_", "a", awsBody, "z", "1234567890abcdefghij"), "Notion API Token"),
+            (key("cfut", "_", "a", awsBody, "z", "1234567890abcdefgh",
+                 "0123abcd"), "Cloudflare User API Token"),
+            (key("pypi", "-", "AAAAAAA-ntn", "_", "1234567890abcdefghij"), "PyPI API Token"),
+        ]
+        for (token, kind) in samples {
+            XCTAssertEqual(KeyCatcher.detect(token)?.kind, kind)
+            XCTAssertTrue(KeyCatcher.detect(token)?.value == token, "Recognise the complete \(kind)")
+            XCTAssertTrue(KeyCatcher.redact("TOKEN=" + token) == "TOKEN=‹redacted \(kind)›",
+                          "Redact the complete \(kind)")
+            let scan = Scan.scan(Data(("TOKEN=" + token).utf8))
+            XCTAssertEqual(scan.hits, [Scan.Hit(line: 1, kind: kind)])
+            XCTAssertEqual(scan.keys, 1)
+        }
+    }
+
+    func testRedactsTheUnionOfPartiallyOverlappingShapes() {
+        let text = key("sntryu", "_", "1234567890abcdefghij", "+eyJ", "abcdefgh",
+                       ".", "ijklmnop", ".", "qrstuvwx")
+        XCTAssertTrue(KeyCatcher.redact("before " + text + " after") == "before ‹redacted Sentry Auth Token› after",
+                      "Redact every character covered by either overlapping token shape")
+    }
+
+    func testNotionRuleRejectsPartOfAHyphenatedOrUnderscoredIdentifier() {
+        let token = key("ntn", "_", String(repeating: "B", count: 24))
+        for text in ["my-" + token, token + "_property", token + "-property"] {
+            XCTAssertNil(KeyCatcher.detect(text), "Avoid partial identifier detection")
+            XCTAssertEqual(KeyCatcher.redact(text), text)
+        }
+    }
+
     func testIgnoresTextThatIsNotAWholeVercelPersonalAccessToken() {
         let body = "1234567890abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQ_R"
         for family in ["vci", "vca", "vcr", "vck"] {

@@ -16,7 +16,7 @@ What changed in each Keynod release. The format follows [Keep a Changelog](https
 
 ### Fixed
 
-- A Vercel token containing a shorter key-shaped substring is now recognised and redacted as a whole.
+- Overlapping recognised key shapes are redacted together; Key Catcher and scan prefer complete matching tokens over nested substrings.
 
 ## [0.4.0] - 2026-12-23
 
