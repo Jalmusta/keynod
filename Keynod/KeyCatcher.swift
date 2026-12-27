@@ -52,7 +52,9 @@ enum KeyCatcher {
     private final class BundleToken {}
 
     /// The rules in file order: most specific first (e.g. `sk-ant-` and `sk-or-v1-`
-    /// before generic OpenAI `sk-`), since the first rule that matches names the key.
+    /// before generic OpenAI `sk-`). Order breaks ties between equal spans and
+    /// preserves detection priority between independent keys. A complete match
+    /// takes precedence over a shorter match contained inside it.
     /// A missing or broken file stops the app, like a bad built-in pattern would:
     /// redaction must never quietly fall back to recognising nothing.
     static let rules: [Rule] = {
@@ -111,6 +113,35 @@ enum KeyCatcher {
         }
     }
 
+    struct TokenMatch {
+        var range: NSRange
+        let rule: Rule
+        let priority: Int
+    }
+
+    /// Match against the unmodified text. Replacing one rule's match before
+    /// looking for others can destroy a containing match and expose its remainder.
+    private static func tokenMatches(in text: String) -> [TokenMatch] {
+        let ns = text as NSString
+        let all = NSRange(location: 0, length: ns.length)
+        return rules.enumerated().flatMap { priority, rule in
+            rule.regex.matches(in: text, range: all).compactMap { match in
+                if rule.needsDigit && !ns.substring(with: match.range).contains(where: \.isNumber) { return nil }
+                return TokenMatch(range: match.range, rule: rule, priority: priority)
+            }
+        }
+    }
+
+    /// Earlier starts first; for the same start prefer the whole, wider match.
+    /// The original rule order breaks equal-span ties.
+    static func positionOrdered(_ matches: [TokenMatch]) -> [TokenMatch] {
+        matches.sorted {
+            if $0.range.location != $1.range.location { return $0.range.location < $1.range.location }
+            if $0.range.length != $1.range.length { return $0.range.length > $1.range.length }
+            return $0.priority < $1.priority
+        }
+    }
+
     private static let pemBegin = try! NSRegularExpression(pattern: "-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
     private static let pemEnd = try! NSRegularExpression(pattern: "-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
 
@@ -129,18 +160,21 @@ enum KeyCatcher {
             out = ns.replacingCharacters(in: NSRange(location: begin.range.location, length: upper - begin.range.location),
                                          with: marker("Private Key"))
         }
-        for rule in rules {
-            let ns = out as NSString
-            let matches = rule.regex.matches(in: out, range: NSRange(location: 0, length: ns.length))
-            guard !matches.isEmpty else { continue }
-            let result = NSMutableString(string: ns)
-            for match in matches.reversed() {
-                if rule.needsDigit && !ns.substring(with: match.range).contains(where: \.isNumber) { continue }
-                result.replaceCharacters(in: match.range, with: marker(rule.kind))
+        // Merge overlapping ranges in the original text, including partial
+        // overlaps, so no character covered by either recognised shape survives.
+        var spans: [TokenMatch] = []
+        for match in positionOrdered(tokenMatches(in: out)) {
+            if let last = spans.last, match.range.location < NSMaxRange(last.range) {
+                spans[spans.count - 1].range = NSUnionRange(last.range, match.range)
+            } else {
+                spans.append(match)
             }
-            out = result as String
         }
-        return out
+        let result = NSMutableString(string: out)
+        for span in spans.reversed() {
+            result.replaceCharacters(in: span.range, with: marker(span.rule.kind))
+        }
+        return result as String
     }
 
     /// The first secret found in `text`, or nil.
@@ -155,13 +189,15 @@ enum KeyCatcher {
             let block = ns.substring(with: NSRange(location: begin.range.location, length: upper - begin.range.location))
             return Finding(kind: "Private Key", label: "Private Key", value: block.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        for rule in rules {
-            for match in rule.regex.matches(in: text, range: all) {
-                let token = ns.substring(with: match.range)
-                if rule.needsDigit && !token.contains(where: \.isNumber) { continue }
-                return Finding(kind: rule.kind, label: rule.label, value: token)
-            }
+        let matches = tokenMatches(in: text)
+        guard let first = matches.first else { return nil }
+        let containing = matches.filter {
+            $0.range.location <= first.range.location && NSMaxRange($0.range) >= NSMaxRange(first.range)
         }
-        return nil
+        let whole = containing.max {
+            if $0.range.length != $1.range.length { return $0.range.length < $1.range.length }
+            return $0.priority > $1.priority
+        } ?? first
+        return Finding(kind: whole.rule.kind, label: whole.rule.label, value: ns.substring(with: whole.range))
     }
 }

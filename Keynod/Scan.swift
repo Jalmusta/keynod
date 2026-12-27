@@ -106,19 +106,24 @@ enum Scan {
             let text = String(decoding: words, as: UTF8.self)
             let ns = text as NSString
             let all = NSRange(location: 0, length: ns.length)
-            var covered = IndexSet()
-            for (rule, needs) in rules {
+            var matches: [KeyCatcher.TokenMatch] = []
+            for (priority, entry) in rules.enumerated() {
+                let (rule, needs) = entry
                 if let needs, !contains(words, needs) { continue }
                 for match in rule.regex.matches(in: text, range: all) {
-                    let range = match.range.location..<(match.range.location + match.range.length)
-                    guard !covered.intersects(integersIn: range) else { continue }
                     let value = ns.substring(with: match.range)
                     if rule.needsDigit && !value.contains(where: \.isNumber) { continue }
                     if isPlaceholder(value) { continue }
-                    covered.insert(integersIn: range)
-                    values.insert(value)
-                    found.append((lines[word(at: range.lowerBound, in: starts)], rule.kind))
+                    matches.append(.init(range: match.range, rule: rule, priority: priority))
                 }
+            }
+            var covered = IndexSet()
+            for match in KeyCatcher.positionOrdered(matches) {
+                let range = match.range.location..<NSMaxRange(match.range)
+                guard !covered.intersects(integersIn: range) else { continue }
+                covered.insert(integersIn: range)
+                values.insert(ns.substring(with: match.range))
+                found.append((lines[word(at: range.lowerBound, in: starts)], match.rule.kind))
             }
         }
         if isDotEnv {

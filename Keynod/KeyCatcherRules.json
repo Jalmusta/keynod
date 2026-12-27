@@ -20,7 +20,7 @@
     {"kind": "Supabase Secret API Key", "label": "Key", "pattern": "(?<![A-Za-z0-9_-])sb_secret_[A-Za-z0-9_-]{22}_[A-Za-z0-9_-]{8}(?![A-Za-z0-9_-])"},
     {"kind": "Resend API Key", "label": "Key", "pattern": "(?<![A-Za-z0-9_])re_[A-Za-z0-9_]{20,}"},
     {"kind": "Linear API Key", "label": "Key", "pattern": "(?<![A-Za-z0-9_])lin_api_[A-Za-z0-9]{20,}"},
-    {"kind": "Notion API Token", "label": "Token", "pattern": "(?<![A-Za-z0-9_])ntn_[A-Za-z0-9]{20,}"},
+    {"kind": "Notion API Token", "label": "Token", "pattern": "(?<![A-Za-z0-9_-])ntn_[A-Za-z0-9]{20,}(?![A-Za-z0-9_-])"},
     {"kind": "DigitalOcean Token", "label": "Token", "pattern": "(?<![A-Za-z0-9_])dop_v1_[0-9a-f]{64}"},
     {"kind": "Cloudflare User API Token", "label": "Token", "pattern": "(?<![A-Za-z0-9_-])cfut_[A-Za-z0-9]{40}[0-9a-fA-F]{8}(?![A-Za-z0-9_-])"},
     {"kind": "npm Access Token", "label": "Token", "pattern": "(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{30,}"},
