@@ -4,6 +4,10 @@ What changed in each Keynod release. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+
+- Key Catcher and `keynod scan` recognise Cloudflare account API tokens (`cfat_`). ([#75](https://github.com/OnurrUgur/keynod/issues/75))
+
 ### Preview (not shipped)
 
 - In-app update integration with the open-source [Verqod](https://github.com/OnurrUgur/verqod) Swift library, switched off in every build: immutable package resolution and separate native arm64 helper packaging; unsigned/synthetic preview only until root provisioning, real product update/recovery, signing and release reviews are complete.

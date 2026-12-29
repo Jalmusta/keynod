@@ -44,6 +44,7 @@ final class KeyCatcherTests: XCTestCase {
             (key("ntn", "_", "1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJ"), "Notion API Token"),
             (key("dop", "_v1_", String(repeating: "0123456789abcdef", count: 4)), "DigitalOcean Token"),
             (key("cfut", "_", "1234567890abcdefghijklmnopqrstuvwxyzABCD", "0123abcd"), "Cloudflare User API Token"),
+            (key("cfat", "_", "1234567890abcdefghijklmnopqrstuvwxyzABCD", "0123abcd"), "Cloudflare Account API Token"),
             (key("npm", "_", "1234567890abcdefghijklmnopqrstuvwxyz"), "npm Access Token"),
             (key("vcp", "_", "1234567890abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQ_R"), "Vercel Personal Access Token"),
             (key("pypi", "-", "1234567890abcdefghijklmnopqrstuvwxyz"), "PyPI API Token"),
@@ -93,6 +94,8 @@ final class KeyCatcherTests: XCTestCase {
             (key("ntn", "_", "a", awsBody, "z", "1234567890abcdefghij"), "Notion API Token"),
             (key("cfut", "_", "a", awsBody, "z", "1234567890abcdefgh",
                  "0123abcd"), "Cloudflare User API Token"),
+            (key("cfat", "_", "a", awsBody, "z", "1234567890abcdefgh",
+                 "0123abcd"), "Cloudflare Account API Token"),
             (key("pypi", "-", "AAAAAAA-ntn", "_", "1234567890abcdefghij"), "PyPI API Token"),
         ]
         for (token, kind) in samples {
@@ -158,9 +161,11 @@ final class KeyCatcherTests: XCTestCase {
     func testIgnoresTextThatIsNotAWholeCloudflareUserAPIToken() {
         let body = "1234567890abcdefghijklmnopqrstuvwxyzABCD"
         let checksum = "0123abcd"
-        for family in ["cfat", "cfk", "cfoat"] {
+        for family in ["cfk", "cfoat"] {
             XCTAssertNil(KeyCatcher.detect(key(family, "_", body, checksum)), "\(family) is another token family")
         }
+        XCTAssertEqual(KeyCatcher.detect(key("cfat", "_", body, checksum))?.kind, "Cloudflare Account API Token",
+                       "an account token has its own name")
         XCTAssertNil(KeyCatcher.detect(key(body, checksum)), "no prefix")
         XCTAssertNil(KeyCatcher.detect(key("cfut", "_", body)), "no checksum")
         XCTAssertNil(KeyCatcher.detect(key("cfut", "_", body, "0123abc")), "too short")
@@ -168,6 +173,31 @@ final class KeyCatcherTests: XCTestCase {
         XCTAssertNil(KeyCatcher.detect(key("cfut", "_", body, "0123wxyz")), "a checksum that isn't hex")
         XCTAssertNil(KeyCatcher.detect(key("cfut", "-", body, checksum)), "wrong separator")
         XCTAssertNil(KeyCatcher.detect(key("my_cfut", "_", body, checksum)), "inside a longer word")
+    }
+
+    func testIgnoresTextThatIsNotAWholeCloudflareAccountAPIToken() {
+        let body = "1234567890abcdefghijklmnopqrstuvwxyzABCD"
+        let checksum = "0123abcd"
+        XCTAssertEqual(KeyCatcher.detect(key("cfut", "_", body, checksum))?.kind, "Cloudflare User API Token",
+                       "a user token keeps its own name")
+        let nearMisses: [(String, String)] = [
+            (key("cfa", "_", body, checksum), "wrong prefix"),
+            (key("CFAT", "_", body, checksum), "the prefix is lowercase"),
+            (key("cfat", "-", body, checksum), "wrong separator"),
+            (key("cfat", "_", body), "no checksum"),
+            (key("cfat", "_", body, "0123abc"), "too short"),
+            (key("cfat", "_", body, checksum, "0"), "too long"),
+            (key("cfat", "_", body, "0123wxyz"), "a checksum that isn't hex"),
+            (key("cfat", "_", String(body.dropLast()), "-", checksum), "a body that isn't alphanumeric"),
+            (key("my_cfat", "_", body, checksum), "inside a longer word"),
+            (key("cfat", "_", body, checksum, "_id"), "the start of a longer name"),
+            ("cfat_cloudflare_account_api_token_from_the_dashboard", "an ordinary name"),
+        ]
+        for (text, why) in nearMisses {
+            XCTAssertNil(KeyCatcher.detect(text), why)
+            XCTAssertEqual(KeyCatcher.redact(text), text, why)
+            XCTAssertEqual(Scan.scan(Data(text.utf8)).keys, 0, why)
+        }
     }
 
     func testIgnoresPlainSlugsAndOrdinaryText() {
