@@ -188,6 +188,7 @@ struct QuickVaultPopover: View {
                     pendingBanner
                 }
                 ForEach(repeats.active) { repeatBanner($0) }
+                if let problem=store.saveProblem {Text(problem).font(.caption).foregroundStyle(.orange)}
                 if let problem=store.loadProblem {Text(problem).font(.caption).foregroundStyle(.orange)}
                 else {secretList}
             }

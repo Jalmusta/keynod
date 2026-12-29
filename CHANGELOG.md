@@ -8,6 +8,7 @@ What changed in each Keynod release. The format follows [Keep a Changelog](https
 
 - In-app update integration with the open-source [Verqod](https://github.com/OnurrUgur/verqod) Swift library, switched off in every build: immutable package resolution and separate native arm64 helper packaging; unsigned/synthetic preview only until root provisioning, real product update/recovery, signing and release reviews are complete.
 - Preview signed metadata design separates a stable, redirect-free HTTPS feed with bounded validity/monotonic refresh from immutable tagged release assets; unsigned planner and actual archive-reader test are development-only.
+- An unreadable or damaged vault list is no longer replaced by an empty one. Keynod leaves the file alone and offers to set it aside. While the vault's seal key is unavailable, edits are blocked instead of being saved without a seal.
 - Expanded local client MCP setup and fake-key smoke tests, with clear local/cloud and approval boundaries. No client-specific production E2E guarantee.
 
 ## [0.5.0] - 2026-12-27

@@ -118,6 +118,13 @@ extension VaultSeal {
     }
     enum MetadataSaveFailure:Error {case changed,writeFailed}
 
+    /// Renames an unreadable file next to itself without replacing anything.
+    static func setAside(_ url:URL,now:Date=Date())->URL? {
+        let stamp=ISO8601DateFormatter().string(from:now).replacingOccurrences(of:":",with:"-")
+        let target=url.deletingLastPathComponent().appendingPathComponent("vault.unreadable-\(stamp).json")
+        return renameatx_np(AT_FDCWD,url.path,AT_FDCWD,target.path,UInt32(RENAME_EXCL))==0 ? target:nil
+    }
+
     /// Save only the file state observed at load/previous save. A private
     /// same-directory temp file is fsynced before atomically replacing the
     /// expected metadata; an absent file uses exclusive rename. No malformed
@@ -130,7 +137,7 @@ extension VaultSeal {
         guard bytes.count<=64*1024*1024,(try? decoder.decode([Secret].self,from:list)) != nil
             else{throw MetadataSaveFailure.writeFailed}
         let parent=url.deletingLastPathComponent()
-        let directory=Darwin.open(parent.path,O_DIRECTORY|O_RDONLY|O_NOFOLLOW|O_CLOEXEC)
+        let directory=Darwin.open(parent.path,O_DIRECTORY|O_RDONLY|O_CLOEXEC)
         guard directory>=0 else{throw MetadataSaveFailure.writeFailed}
         defer{Darwin.close(directory)}
         var info=stat()

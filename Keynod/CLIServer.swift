@@ -168,7 +168,7 @@ final class CLIServer {
         // Only authenticated requests are counted. Hold the permit until the
         // sealed response has been delivered or the connection fails; do not
         // interrupt a request mid-approval or while returning its result.
-        guard UpdateLaunchInterlock.admitsRequests(status: UpdateLaunchInterlock(directory:Store.dataDir).status(),
+        guard UpdateLaunchInterlock.admitsRequests(status: UpdateLaunchInterlock.app.status(),
                                                    vaultAccessGranted: recoveryAccessGranted),
               let permit = updateAdmission.admit() else {
             let refusal = CLIResponse.failure("Keynod update or recovery has paused vault requests. Review the Keynod app before retrying.")
@@ -181,7 +181,9 @@ final class CLIServer {
     }
 
     private func handle(_ req: CLIRequest, caller: CallerInfo, connection: Int32) -> CLIResponse {
-        if let problem=DispatchQueue.main.sync(execute:{Store.shared.loadProblem}) {
+        // Questions and denials don't read the vault, so a vault problem must not stop them.
+        if !["ask","deny","mapping"].contains(req.op),
+           let problem=DispatchQueue.main.sync(execute:{Store.shared.loadProblem}) {
             return .failure(problem)
         }
         switch req.op {

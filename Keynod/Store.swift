@@ -23,6 +23,8 @@ final class Store: ObservableObject {
     @Published private(set) var loadProblem: String?
     @Published var updateInProgress = false
     @Published private(set) var editProblem: String?
+    /// Set while the newest edits are only in memory. Cleared by a save that works.
+    @Published private(set) var saveProblem: String?
     private var persistedMetadata: VaultSeal.MetadataState = .absent
 
     var editBlocked: Bool { updateInProgress || loadProblem != nil || sealProblem != nil }
@@ -238,6 +240,36 @@ final class Store: ObservableObject {
 
     // MARK: Persistence
 
+    /// True when `vault.json` exists but can't be read or decoded.
+    var canStartOver: Bool {
+        guard !updateInProgress, sealProblem == nil, loadProblem != nil else { return false }
+        return persistedMetadata == .unreadable || persistedMetadata == .corrupt
+    }
+
+    /// Moves an unreadable `vault.json` aside, never over another file, and
+    /// starts with an empty list so a backup can be imported.
+    func startOverKeepingOriginal() {
+        guard canStartOver else { return }
+        // The file may have been restored while the question was open.
+        switch VaultSeal.loadMetadata(at: fileURL, key: sealKey) {
+        case .unreadable, .corrupt: break
+        case .absent, .loaded:
+            loadProblem = nil
+            trusted = true
+            load()
+            return
+        }
+        guard VaultSeal.setAside(fileURL) != nil else {
+            loadProblem = "The unreadable vault file could not be moved aside. It is unchanged."
+            return
+        }
+        items = []
+        persistedMetadata = .absent
+        loadProblem = nil
+        editProblem = nil
+        trusted = true
+    }
+
     private func load() {
         persistedMetadata = VaultSeal.loadMetadata(at:fileURL,key:sealKey,tightenPermissions:!requiresExistingProtectedKeys)
         switch persistedMetadata {
@@ -260,11 +292,11 @@ final class Store: ObservableObject {
         if sealProblem != nil { trusted = false }
     }
 
-    private func scheduleSave() {
+    private func scheduleSave(after delay: TimeInterval = 0.4) {
         pendingSave?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.saveNow() }
         pendingSave = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     @discardableResult
@@ -282,13 +314,21 @@ final class Store: ObservableObject {
         do {
             persistedMetadata=try VaultSeal.saveMetadata(at:fileURL,list:list,key:sealKey,
                 trusted:trusted,expected:persistedMetadata)
+            saveProblem=nil
             return true
         }catch VaultSeal.MetadataSaveFailure.changed{
             trusted=false
             loadProblem="Vault metadata changed outside Keynod. The file has not been overwritten."
         }catch{
-            trusted=false
-            loadProblem="Vault metadata could not be durably written and verified."
+            // A full disk, for example. While the file is still the one last
+            // saved, the edits stay in memory and the next save tries again.
+            if VaultSeal.loadMetadata(at:fileURL,key:sealKey)==persistedMetadata {
+                saveProblem="Your latest changes are not saved yet. Keynod keeps trying; check for free disk space and don't quit until this message is gone."
+                scheduleSave(after:5)
+            }else{
+                trusted=false
+                loadProblem="Vault metadata could not be durably written and verified."
+            }
         }
         return false
     }

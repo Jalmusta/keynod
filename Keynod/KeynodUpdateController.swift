@@ -5,6 +5,22 @@ import CoreFoundation
 import Security
 import Verqod
 
+extension UpdateLaunchInterlock {
+    /// Whether this executable's signed Info.plist carries an updater
+    /// configuration. No published build does yet.
+    private static let builtWithUpdater:Bool = {
+        var code:SecCode?,staticCode:SecStaticCode?,info:CFDictionary?
+        guard SecCodeCopySelf([],&code)==errSecSuccess,let code,
+              SecCodeCopyStaticCode(code,[],&staticCode)==errSecSuccess,let staticCode,
+              SecCodeCopySigningInformation(staticCode,SecCSFlags(rawValue:kSecCSSigningInformation),&info)==errSecSuccess,
+              let values=info as? [String:Any],let plist=values[kSecCodeInfoPList as String] as? [String:Any]
+            else{return false}
+        return plist["VerqodConfiguration"] != nil
+    }()
+    /// The interlock of this app and its `keynod` command.
+    static var app:Self {.init(directory:Store.dataDir,updaterConfigured:builtWithUpdater)}
+}
+
 /// Release builds opt in only through sealed configuration and the pinned,
 /// signed nested helper. No updater network requests from unsigned builds.
 @MainActor
@@ -14,7 +30,7 @@ final class KeynodUpdateController: ObservableObject {
     private var busy=false
     private var timer:Timer?
     private var handoff:VerqodHostHandoff?
-    private var interlock:UpdateLaunchInterlock { .init(directory: Store.dataDir) }
+    private var interlock:UpdateLaunchInterlock { .app }
     @Published private(set) var statusMessage:String?
     @Published private(set) var availableVersion:String?
     @Published private(set) var checkpointNeedsRepair=false

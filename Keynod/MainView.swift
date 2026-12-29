@@ -269,7 +269,7 @@ struct MainView: View {
             Rectangle().fill(Theme.border).frame(height: 1)
             if let message = (store.updateInProgress || updates.installPhase != .idle)
                 ? (updates.statusMessage ?? "Vault changes and new approvals are paused.")
-                : (store.loadProblem ?? store.sealProblem ?? store.editProblem) {
+                : (store.loadProblem ?? store.sealProblem ?? store.saveProblem ?? store.editProblem) {
                 HStack {
                     Text(message).font(.caption).foregroundStyle(.orange)
                     Spacer()

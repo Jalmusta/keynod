@@ -350,6 +350,49 @@ final class UpdateLifecycleTests: XCTestCase {
         XCTAssertThrowsError(try marker.begin(transaction:UUID()))
     }
 
+    func testBuildWithoutUpdaterIgnoresStrayMarkerAndLock() throws {
+        let configured=UpdateLaunchInterlock(directory:directory)
+        let tx=UUID()
+        XCTAssertTrue(try configured.begin(transaction:tx))
+        let held=try configured.claimHelper(transaction:tx)
+        defer{withExtendedLifetime(held){}}
+        let plain=UpdateLaunchInterlock(directory:directory,updaterConfigured:false)
+        XCTAssertEqual(plain.status(),.clear)
+        XCTAssertEqual(plain.helperActivity(),.inactive)
+        XCTAssertEqual(try plain.withLaunchPermit{7},7)
+        XCTAssertEqual(UpdateLaunchInterlock.startupMode(status:plain.status(),helperActive:plain.helperIsActive(),candidateRequested:false),.normal)
+        XCTAssertEqual(configured.status(),.pending(tx),"the marker is left for a build that can resolve it")
+    }
+
+    func testLooseDataFolderIsRepairedButLinksAreNot() throws {
+        let marker=UpdateLaunchInterlock(directory:directory)
+        XCTAssertEqual(chmod(directory.path,0o755),0)
+        XCTAssertEqual(marker.helperActivity(),.unavailable)
+        marker.tightenDirectoryPermissions()
+        XCTAssertEqual(marker.helperActivity(),.inactive)
+        XCTAssertEqual(chmod(directory.path,0o770),0)
+        marker.tightenDirectoryPermissions()
+        XCTAssertEqual(marker.helperActivity(),.unavailable,"others could have changed what is inside")
+        XCTAssertEqual(chmod(directory.path,0o700),0)
+        let real=directory.appendingPathComponent("real"),link=directory.appendingPathComponent("link")
+        XCTAssertEqual(mkdir(real.path,0o700),0);XCTAssertEqual(chmod(real.path,0o755),0)
+        try FileManager.default.createSymbolicLink(at:link,withDestinationURL:real)
+        UpdateLaunchInterlock(directory:link).tightenDirectoryPermissions()
+        var info=stat();XCTAssertEqual(stat(real.path,&info),0);XCTAssertEqual(info.st_mode&0o777,0o755)
+    }
+
+    func testUnreadableVaultIsSetAsideWithoutReplacingAnything() throws {
+        let file=directory.appendingPathComponent("vault.json"),now=Date(timeIntervalSince1970:1_800_000_000)
+        try Data("broken".utf8).write(to:file)
+        let moved=try XCTUnwrap(VaultSeal.setAside(file,now:now))
+        XCTAssertEqual(try Data(contentsOf:moved),Data("broken".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:file.path))
+        try Data("second".utf8).write(to:file)
+        XCTAssertNil(VaultSeal.setAside(file,now:now),"an earlier copy is never replaced")
+        XCTAssertEqual(try Data(contentsOf:file),Data("second".utf8))
+        XCTAssertEqual(try Data(contentsOf:moved),Data("broken".utf8))
+    }
+
     func testVaultAccessKeepsMarkerAndExcludesHelper() throws {
         let marker=UpdateLaunchInterlock(directory:directory)
         XCTAssertThrowsError(try marker.claimVaultAccess(),"nothing to recover from")

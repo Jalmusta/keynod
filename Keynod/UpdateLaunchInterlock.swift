@@ -14,6 +14,10 @@ struct UpdateLaunchInterlock {
     }
 
     let directory: URL
+    /// False in a build without a signed updater configuration. Such a build
+    /// can neither start nor finish an update, so a stray marker or lock file
+    /// must not close its vault.
+    var updaterConfigured = true
     private static let marker = "verqod-update.pending"
     private static let lockFile = "verqod-update.lock"
     private static let helperLock = "verqod-helper.active"
@@ -24,15 +28,34 @@ struct UpdateLaunchInterlock {
         deinit { close(fd) }
     }
 
-    private func openDirectory() -> Int32 {
-        let fd = Darwin.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return -1 }
+    private func openDirectory() -> Int32 { openDirectoryResult().fd }
+
+    /// Captures `errno` before anything else can change it.
+    private func openDirectoryResult() -> (fd: Int32, error: Int32) {
+        let (fd, error) = directory.path.withCString { path -> (Int32, Int32) in
+            let fd = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            return (fd, fd < 0 ? errno : 0)
+        }
+        guard fd >= 0 else { return (-1, error) }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
               info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
-            close(fd); errno = EACCES; return -1
+            close(fd); return (-1, EACCES)
         }
-        return fd
+        return (fd, 0)
+    }
+
+    /// A folder restored or copied with loose permissions is made private
+    /// again, as earlier versions did at launch. Only this user's own real
+    /// folder is touched, and not one that others could have written to.
+    func tightenDirectoryPermissions() {
+        let fd = directory.path.withCString { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid(),
+              info.st_mode & 0o077 != 0, info.st_mode & 0o022 == 0 else { return }
+        _ = fchmod(fd, 0o700)
     }
 
     private func regularFile(_ fd: Int32, size: Int? = nil) -> Bool {
@@ -106,8 +129,9 @@ struct UpdateLaunchInterlock {
     }
 
     func status() -> Status {
-        let fd = openDirectory()
-        guard fd >= 0 else { return errno == ENOENT ? .clear : .unavailable }
+        guard updaterConfigured else { return .clear }
+        let (fd, error) = openDirectoryResult()
+        guard fd >= 0 else { return error == ENOENT ? .clear : .unavailable }
         defer { close(fd) }
         return readStatus(fd)
     }
@@ -146,14 +170,15 @@ struct UpdateLaunchInterlock {
     /// Held until LaunchServices has received the open request, preventing the
     /// host from starting a transaction in the check-to-launch gap.
     func withLaunchPermit<T>(_ operation: () throws -> T) throws -> T {
-        var dir = openDirectory()
+        guard updaterConfigured else { return try operation() }
+        var (dir, error) = openDirectoryResult()
         if dir < 0 {
             // A first CLI start may create only the private coordination
             // directory, never a vault/key. This closes even the fresh-install
             // check-to-launch gap with an exclusive marker creation.
-            guard errno == ENOENT,
+            guard error == ENOENT,
                   mkdir(directory.path,0o700)==0 || errno==EEXIST else{throw Failure()}
-            dir=openDirectory()
+            (dir, error) = openDirectoryResult()
         }
         guard dir>=0 else{throw Failure()}
         defer { close(dir) }
@@ -180,8 +205,9 @@ struct UpdateLaunchInterlock {
     /// file counts as active; inaccessible, unsafe or substituted paths
     /// are unavailable. Both remain fail-closed for ordinary admission.
     func helperActivity()->HelperActivity {
-        let dir=openDirectory()
-        guard dir>=0 else{return errno == ENOENT ? .inactive:.unavailable}
+        guard updaterConfigured else{return .inactive}
+        let (dir,error)=openDirectoryResult()
+        guard dir>=0 else{return error == ENOENT ? .inactive:.unavailable}
         defer{close(dir)}
         let fd=openat(dir,Self.helperLock,O_RDWR|O_CREAT|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK,0o600)
         guard fd>=0 else{return .unavailable}

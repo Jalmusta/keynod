@@ -26,8 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         // Determine the durable admission policy BEFORE touching any vault,
         // binding a socket, generating a key, or starting background services.
-        let interlock=UpdateLaunchInterlock(directory:Store.dataDir)
+        let interlock=UpdateLaunchInterlock.app
         let candidateRequested=CommandLine.arguments.contains("--verqod-ready-socket")
+        if !candidateRequested {interlock.tightenDirectoryPermissions()}
         waitingForCandidate=candidateRequested
         var activity=interlock.helperActivity()
         if activity == .unavailable {
@@ -177,7 +178,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if let problem=Store.shared.loadProblem {
             notices.append(Notice(title:"Vault metadata unavailable",
-                text:problem+" No changes to the vault will be saved. Restore a trusted backup before proceeding."))
+                text:problem+" No changes to the vault will be saved."
+                    + (Store.shared.canStartOver ? " You can set the file aside and start with an empty list, then import a backup. The file is kept, and so are the values in your Keychain." : ""),
+                offersStartOver:Store.shared.canStartOver))
         } else if !Store.shared.trusted {
             notices.append(Notice(title: "Check your secrets before the keynod command can use them", text: """
             Keynod's list of secrets (vault.json) was changed outside the app, or has no seal. A changed list \
@@ -204,7 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         KeynodUpdateController.shared.startAutomaticChecks()
     }
 
-    /// No socket, vault/key loading or permission repair happened yet.
+    /// No socket or vault/key loading happened yet.
     /// Keep candidate refusal bounded for its supervising helper; a normal
     /// launch can safely show a blocking error because no CLI is serving.
     @MainActor private func refuseUnsafeStartup(candidateRequested:Bool) {
@@ -219,7 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let alert=NSAlert()
         alert.alertStyle = .critical
         alert.messageText="Keynod cannot start safely"
-        alert.informativeText="The private Keynod data directory or update coordination lock could not be verified. No vault or protected keys were opened, no permissions were changed, and CLI access remains unavailable. Contact support or verify ownership and permissions before reopening Keynod."
+        alert.informativeText="The private Keynod data directory or update coordination lock could not be verified. No vault or protected keys were opened, and CLI access remains unavailable. Contact support or verify ownership and permissions before reopening Keynod."
         alert.addButton(withTitle:"Quit")
         alert.runModal()
         exit(1)
@@ -265,6 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let title: String
         let text: String
         var offersTrust = false
+        var offersStartOver = false
     }
 
     /// Said once per launch, plainly, one after another. Sheets, not `runModal`:
@@ -280,11 +284,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if notice.offersTrust {
             alert.addButton(withTitle: "Trust Current Vault\u{2026}")
             alert.addButton(withTitle: "Later")
+        } else if notice.offersStartOver {
+            alert.addButton(withTitle: "Later")
+            alert.addButton(withTitle: "Set Aside & Start Empty")
         } else {
             alert.addButton(withTitle: "OK")
         }
         alert.beginSheetModal(for: window) { [weak self] response in
             if notice.offersTrust, response == .alertFirstButtonReturn { self?.trustCurrentVault() }
+            if notice.offersStartOver, response == .alertSecondButtonReturn { Store.shared.startOverKeepingOriginal() }
             DispatchQueue.main.async { self?.present(Array(notices.dropFirst())) }
         }
     }

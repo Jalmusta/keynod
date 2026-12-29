@@ -83,7 +83,7 @@ make test
 
 The resolver creates a sibling `Verqod` checkout at the pinned commit and tree, verifies it is a clean standalone Git checkout, and refuses to change an existing mismatched or dirty directory. For work on both projects, `make project` accepts an editable sibling, but that is not a reproducible release build.
 
-To move to a newer Verqod version, review its changes, then update the commit and tree in the lock file in a pull request of its own.
+Verqod is compiled on the Mac that signs releases, so the commit and tree pin is what protects a release from an unreviewed change. To move to a newer Verqod version, read the full diff first, then update the commit and tree in the lock file in a pull request of its own.
 
 ## Verqod update candidate
 

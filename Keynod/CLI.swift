@@ -1324,7 +1324,7 @@ enum CLI {
         // A running Keynod decides for itself whether it may answer while an
         // update is unfinished. The CLI only refuses to launch it then.
         if let fd = attempt() { return fd }
-        guard UpdateLaunchInterlock(directory:Store.dataDir).status() == .clear
+        guard UpdateLaunchInterlock.app.status() == .clear
             else{throw CLIError(UpdateLaunchInterlock.Failure().description)}
         guard Store.dataDirOverride == nil else { throw notRunning("Keynod isn't running") }
         // argv[0] is just "keynod" when run through PATH: use the real executable.
@@ -1337,7 +1337,7 @@ enum CLI {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-gj", appURL.path]
         do {
-            try UpdateLaunchInterlock(directory:Store.dataDir).withLaunchPermit {
+            try UpdateLaunchInterlock.app.withLaunchPermit {
                 // Check and LaunchServices request are serialized with the
                 // updater's exclusive marker creation.
                 try p.run()
