@@ -1,50 +1,57 @@
 <p align="center"><img src="docs/icon-256.png" width="128" height="128" alt="Keynod icon"></p>
 
-# Keynod
+# Keynod — open-source API key vault and MCP server for macOS
 
-**Your AI agent uses the key. It never sees it.**
+**Keep API keys out of AI agent chats and plain-text .env files.**
 
-Keynod is a free, open-source secret vault for macOS. Your API keys stay in the Mac's Keychain behind Touch ID, and AI coding agents (Claude Code, Codex, Cursor and others) use them through `keynod run` without reading them. You approve each use with Touch ID, or with Face ID on your iPhone. No server, no account, no subscription.
+Keynod is a free, open-source macOS secrets manager for AI coding agents such as Claude Code, Codex, Cursor and Google Antigravity. Store API keys in the Mac's Data Protection Keychain, run a command with a reference instead of copying a raw credential, and approve its use with Touch ID or your login password. A local Model Context Protocol (MCP) server supplies tools for approved commands. Optional iPhone Face ID approvals require both apps built from source with your own Apple Developer team. No Keynod account, subscription or hosted secret vault.
+
+Keynod reduces accidental exposure; it cannot prevent a command you approve from reading or misusing the secret it receives. Read the [security model](SECURITY.md) before approving anything.
 
 [Website](https://xsphyrex.com/keynod/) · [Download](https://github.com/OnurrUgur/keynod/releases/latest) · [What's new](CHANGELOG.md) · [Commands](docs/commands/README.md) · [Compared with others](docs/compare.md) · [Security model](SECURITY.md)
 
-<!-- A recording of 10 to 15 seconds belongs here instead of the banner: Claude runs a command, Touch ID names it, the output says <concealed>. -->
-<p align="center">
-  <a href="https://xsphyrex.com/keynod/">
-    <img src="docs/banner.png" width="760" alt="Keynod: Your AI agent uses the key. Never sees it. Touch ID / Face ID per command.">
-  </a>
-</p>
+[Connect an agent](docs/mcp.md) · [Quick start](#quick-start-with-a-fake-key) · [Frequently asked questions](#frequently-asked-questions) · [Maintainer discovery checklist](docs/discovery.md)
 
 ## Install
 
 You need a Mac with macOS 14 or later. Approvals use Touch ID, or your login password on a Mac without a sensor or with the lid closed. Face ID on an iPhone needs both apps built from source with your own Apple Developer team.
 
 - **Download** (Mac only): get `Keynod-<version>.dmg` from [Releases](https://github.com/OnurrUgur/keynod/releases/latest), signed with Developer ID and notarized by Apple. Drag Keynod to Applications and open it: a short checklist, **Set Up Keynod**, links the `keynod` command, lets you try it with a test secret and shows how to tell your agent. To link the command by hand instead: `mkdir -p ~/.local/bin && ln -sf /Applications/Keynod.app/Contents/MacOS/Keynod ~/.local/bin/keynod`. It is built from the tagged commit and signed on the maintainer's Mac; the signing certificate is not stored in GitHub ([how releases are made](docs/RELEASING.md)).
-- **From source** (everything, including the iPhone app): Xcode 16+, XcodeGen and an Apple Developer Team ID.
+- **From source** (everything, including the iPhone app): Xcode 16+, XcodeGen, Python 3 and an Apple Developer Team ID.
 
   ```bash
   git clone https://github.com/OnurrUgur/keynod.git && cd keynod
+  python3 scripts/resolve-verqod.py --locked  # fetches the pinned Verqod source next to this folder
   cp Local.xcconfig.example Local.xcconfig    # set KEYNOD_TEAM_ID, KEYNOD_BUNDLE_PREFIX, KEYNOD_ENTITLEMENTS
   make install                                # builds, copies to /Applications, links ~/.local/bin/keynod
   keynod list                                 # "no secrets" means it works
   ```
 
+The source on `main` includes a **development preview** of in-app updates built on [Verqod](https://github.com/OnurrUgur/verqod), an open-source Swift update library. It is switched off in every build and is not part of the published v0.5.0 DMG. `resolve-verqod.py` downloads the exact pinned Verqod commit next to your Keynod checkout ([details](docs/RELEASING.md#verqod-source-resolution)).
+
 No paid Apple Developer account? `make dev` builds a development build with a free Apple ID, with a vault of its own: see [CONTRIBUTING.md](CONTRIBUTING.md#running-it-without-a-paid-apple-developer-account).
 
 Step by step, the iPhone build, moving between builds and uninstalling: [docs/install.md](docs/install.md).
 
-## In 30 seconds
+## Quick start with a fake key
 
-```bash
-keynod secret add --title "OpenAI" --concealed "Key"       # you type the key once; it goes into the Keychain
-keynod run --env OPENAI_API_KEY="OpenAI/Key" -- npm test    # Touch ID shows this exact command, then it runs with the key
-```
+1. Download the signed DMG, drag Keynod into Applications, and open it. Old versions need a manual DMG update; automatic updates are not shipped yet.
+2. Open **Set Up Keynod** from the menu and link the `keynod` command. Complete its built-in synthetic test first. Alternatively, in your own terminal:
 
-Your agent writes the second line and never sees the key. In output it captures, the key shows as `<concealed>`.
+   ```bash
+   keynod secret add --title "Keynod demo" --concealed "Key"
+   # Type a made-up value such as demo-only-not-a-real-key when prompted.
+   keynod run --env DEMO_TOKEN="Keynod demo/Key" -- /usr/bin/printenv DEMO_TOKEN | cat
+   ```
+
+   Approve the exact command. Captured output should contain `<concealed>`, not the fake value. Try again in a separate shell and deny the approval; the command should not run. **Never run this demonstration with a production credential.**
+3. Connect your local coding agent using its [MCP setup instructions](docs/mcp.md). Have it list secrets by name and run the same harmless test; you should see the exact approval in Keynod. Keep the real keys out of chat. Remove the demo secret after testing.
+
+For a real deployment command, replace the reference and the command with your own. Review its program, arguments and folder before approving.
 
 ## Features
 
-- **Touch ID vault**: API keys, logins and `.p8` or private-key files in the Mac's Data Protection Keychain. Each use asks for Touch ID and names the program, its arguments, the folder and the caller.
+- **Touch ID vault**: API keys, logins and `.p8` or private-key files in the Mac's Data Protection Keychain. Approvals show the program, arguments, folder and caller; documented repeat rules may permit a previously approved exact command without another prompt.
 - **Recent Approvals**: the app lists what the `keynod` command asked you to approve, when, for which secrets, from which folder and caller, and how it ended. Kept only on this Mac, with no values, command lines or output.
 - **Keys go to commands, not to the chat**: [`keynod run`](docs/commands/run.md) puts them in environment variables or `0600` temporary files, [`keynod inject`](docs/commands/inject.md) writes a file you can git-ignore, and captured output is masked.
 - **Face ID on your iPhone**: approve from the phone over your private iCloud, signed end to end. There is no Keynod server. [Set it up](#iphone-face-id-approvals).
@@ -83,7 +90,7 @@ A secret is named as `"<secret>/<field>"`, like `"OpenAI/Key"`. More on referenc
 
 ## With AI coding agents
 
-The agent never needs to see a secret: it names the secret, Keynod asks you, and the value goes straight into the command.
+The agent names the secret, Keynod asks you, and the value goes into the approved command. Use the built-in MCP server on **the Mac where Keynod runs**, not a remote cloud runtime. Client-specific instructions and current verification status are in [MCP setup](docs/mcp.md).
 
 ### Claude Code
 
@@ -108,6 +115,18 @@ codex plugin add keynod@keynod
 ```
 
 Codex asks you once to trust the plugin's hooks (in the desktop app: **Settings → Hooks**). From then on, while [Remote Mode](#claude-code-hooks-and-remote-mode) is on, Codex's permission prompts come to your iPhone, and so does a finished turn that ends with a question. The card says "Codex", and Allow needs Face ID. Questions and plan approvals on the iPhone are for Claude Code only.
+
+For MCP tools in Codex CLI or its desktop host, add the local server too:
+
+```bash
+codex mcp add keynod -- "$(command -v keynod)" mcp
+```
+
+See [Codex MCP setup and timeouts](docs/mcp.md#codex).
+
+### Claude Desktop and Antigravity
+
+Both can configure local stdio MCP servers. Follow the [client-specific steps](docs/mcp.md), including the absolute path to the `keynod` CLI symlink, connection checks, a fake-key approval/denial test and the limitations of cloud sessions. Keynod does not provide a public remote MCP endpoint.
 
 ### Other agents
 
@@ -153,6 +172,14 @@ When enabled (the default), Keynod watches the pasteboard's change count, withou
 
 
 `op run`, varlock, dotenvx and fnox also keep keys out of a plain `.env`. Keynod is for one person on a Mac whose agents run commands: each approval names the exact command, on the Mac or on your iPhone, with no account and no server. On Linux or Windows, for a team, or in CI, another one fits better: [docs/compare.md](docs/compare.md) says which.
+
+## Frequently asked questions
+
+- **Does Keynod work on Windows, Linux or a cloud VM?** No local macOS Keychain access is available there. Use Keynod on macOS 14+, with a local client process on the same Mac.
+- **Is Keynod an alternative to a .env file?** For local commands, `keynod run` can provide environment variables without storing raw keys in a plaintext project file. A reviewed `keynod.toml` maps names, not values.
+- **Does an approved command have access to the secret?** Yes. That is how it uses the key. Output masking and the MCP tool boundaries reduce accidental exposure, not malicious command behavior.
+- **Does the downloaded Mac app include iPhone approvals?** No. iPhone approvals need both apps signed with the same Apple Developer team and CloudKit container.
+- **Will it update automatically?** Not in the currently published version. Use the official signed DMG. The independent Verqod Swift updater integration is a preview with further security and release gates, including an explicitly separate stable signed metadata feed. No automatic-update recovery artifact has shipped; an ordinary universal DMG must not be treated as authority to clear a protected recovery marker. Never delete the marker manually.
 
 ## Security
 

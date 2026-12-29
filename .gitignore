@@ -6,3 +6,10 @@ Keynod.xcodeproj/
 Local.xcconfig
 *.xcuserdata
 *.xcworkspace
+
+# Generated CI/preview output; never stage binaries or derived data.
+build-updater-preview/
+build-manual-preview/
+build-remediation*/
+__pycache__/
+KeynodUpdaterHelper/Info.plist

@@ -36,7 +36,7 @@ final class PasteboardWatcher {
         let count = pb.changeCount
         guard count != lastCount else { return }
         lastCount = count
-        if ignoredCount == count { return }
+        if ignoredCount == count || Store.shared.editBlocked { return }
 
         // Respect password managers and transient copies.
         if let types = pb.types, types.contains(where: { Clipboard.skipTypes.contains($0) }) { return }
@@ -59,8 +59,9 @@ final class KeyCatcherPanel {
         let view = KeyCatcherView(
             kind: finding.kind,
             onSave: { [weak self] in
-                Self.save(finding)
+                guard Self.save(finding) else{return false}
                 self?.dismiss()
+                return true
             },
             onClear: { [weak self] in
                 Self.clear(ifStill: changeCount)
@@ -100,7 +101,7 @@ final class KeyCatcherPanel {
         panel = nil
     }
 
-    private static func save(_ finding: KeyCatcher.Finding) {
+    private static func save(_ finding: KeyCatcher.Finding) -> Bool {
         let field = SecretField(label: finding.label, concealed: true)
         do {
             let secret = try Store.shared.addSecret(title: finding.kind, fields: [field],
@@ -110,9 +111,11 @@ final class KeyCatcherPanel {
             app.focusTitle = true
             (NSApp.delegate as? AppDelegate)?.openMain(select: secret.id)
             app.editorFocusToken += 1
+            return true
         } catch {
             NSLog("Keynod: could not save the copied key to the Vault")
             NSSound.beep()
+            return false
         }
     }
 
@@ -131,7 +134,9 @@ private final class KeyCardPanel: NSPanel {
 
 private struct KeyCatcherView: View {
     let kind: String
-    var onSave: () -> Void
+    @ObservedObject private var store=Store.shared
+    @State private var saveFailed=false
+    var onSave: () -> Bool
     var onClear: () -> Void
     var onIgnore: () -> Void
 
@@ -146,13 +151,16 @@ private struct KeyCatcherView: View {
                     Text("\(kind) copied")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                    Text("Save it to Keynod Vault or clear your clipboard.")
+                    Text(store.editBlocked ? "Not saved. Vault changes are paused; retry after the update." :
+                         saveFailed ? "Not saved. Retry or keep the clipboard." :
+                         "Save it to Keynod Vault or clear your clipboard.")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
             HStack(spacing: 8) {
-                button("Save to Vault", prominent: true, action: onSave)
+                button("Save to Vault", prominent: true) {if !onSave(){saveFailed=true}}
+                    .disabled(store.editBlocked)
                 button("Clear Clipboard", action: onClear)
                 button("Ignore", action: onIgnore)
             }

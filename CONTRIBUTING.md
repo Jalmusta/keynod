@@ -4,11 +4,14 @@ Thanks for helping. Keynod guards people's API keys, so changes are reviewed wit
 
 ## Build and test
 
-You need macOS 14+, Xcode 16+ and XcodeGen (`brew install xcodegen`).
+You need macOS 14+, Xcode 16+ and XcodeGen (`brew install xcodegen`), plus Python 3.
 
 ```bash
+python3 scripts/resolve-verqod.py --locked  # fetches the pinned Verqod source next to this folder
 make test     # unit tests, no Apple Developer Team ID needed
 ```
+
+In-app updates are a preview built on [Verqod](https://github.com/OnurrUgur/verqod) and are switched off in every build. Send changes to the update library itself to the Verqod repository ([source resolution](docs/RELEASING.md#verqod-source-resolution)).
 
 To run the app itself you need your own Team ID; see "Install" in the README. Never commit `Local.xcconfig`: it is git-ignored and holds your Team ID.
 

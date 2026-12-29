@@ -1,3 +1,4 @@
+import Verqod
 import AppKit
 import CryptoKit
 import Darwin
@@ -15,9 +16,27 @@ import Security
 final class CLIServer {
     static let shared = CLIServer()
     private let approvals = CLIApprovals()
+    // Dormant until a future verified updater starts a drain. It never changes
+    // the existing channel or secret approval checks.
+    let updateAdmission = UpdateAdmissionGate()
     private let requestLock = NSLock()
     private var requestLimit = SecretRequestLimit()
     private var started = false
+    private(set) var isListening = false
+    /// Set once, after the person approved opening the vault with an unfinished
+    /// update. Read from connection threads.
+    private let recoveryAccessLock = NSLock()
+    private var recoveryAccess: UpdateLaunchInterlock.Lease?
+    private var recoveryAccessGranted: Bool { recoveryAccessLock.withLock { recoveryAccess != nil } }
+
+    /// Opens admission without clearing the update marker.
+    func grantRecoveryAccess(_ lease: UpdateLaunchInterlock.Lease, ticket: UpdateAdmissionGate.Drain) -> Bool {
+        recoveryAccessLock.withLock {
+            guard recoveryAccess == nil, updateAdmission.cancel(ticket) else { return false }
+            recoveryAccess = lease
+            return true
+        }
+    }
     private var channelKey: SymmetricKey?
 
     /// What the keychain said when the channel key was set up. `.file` means it
@@ -26,19 +45,32 @@ final class CLIServer {
     private(set) var channelLocation: ChannelKey.Location?
     private(set) var channelProblem: String?
 
-    func start() {
+    var healthyForUpdate: Bool { isListening && channelLocation == .keychain && channelProblem == nil }
+
+    var healthyProtectedContinuity:Bool {
+        guard healthyForUpdate,let cached=channelKey,let current=try? ChannelKey.loadExistingProtected() else{return false}
+        let challenge=Data("Keynod protected channel continuity".utf8)
+        let mac=HMAC<SHA256>.authenticationCode(for:challenge,using:cached)
+        return HMAC<SHA256>.isValidAuthenticationCode(mac,authenticating:challenge,using:current)
+    }
+
+    func start(startupMode:UpdateLaunchInterlock.StartupMode = .normal) {
         guard !started else { return }
         started = true
-        _ = PhoneLink.shared
+        if startupMode == .normal {_ = PhoneLink.shared}
         signal(SIGPIPE, SIG_IGN)
         let dir = Store.dataDir
-        Store.makeDataDir()
-        chmod(dir.path, 0o700)
+        if startupMode == .normal {Store.makeDataDir();chmod(dir.path,0o700)}
         // The channel key exists before anyone can connect.
         do {
-            let loaded = try ChannelKey.loadOrCreate()
-            channelKey = loaded.key
-            channelLocation = loaded.location
+            if startupMode.requiresExistingKeys {
+                channelKey = try ChannelKey.loadExistingProtected()
+                channelLocation = .keychain
+            } else {
+                let loaded = try ChannelKey.loadOrCreate()
+                channelKey = loaded.key
+                channelLocation = loaded.location
+            }
         } catch {
             channelProblem = "\(error)"
             NSLog("%@", "Keynod CLI: not listening, no channel key: \(error)")
@@ -46,6 +78,7 @@ final class CLIServer {
         }
         let path = CLIProtocol.socketPath
         guard var addr = CLIProtocol.makeAddress(path) else {
+            channelProblem="Socket path too long."
             NSLog("%@", "Keynod CLI: socket path too long: \(path)")
             return
         }
@@ -63,7 +96,7 @@ final class CLIServer {
         }
         unlink(path)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { channelProblem="The local socket could not be created.";return }
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
         let old = umask(0o177)
         let bound = withUnsafePointer(to: &addr) {
@@ -73,11 +106,13 @@ final class CLIServer {
         }
         umask(old)
         guard bound == 0, listen(fd, 16) == 0 else {
+            channelProblem="The protected local listener could not start."
             NSLog("%@", "Keynod CLI: could not listen on \(path): \(String(cString: strerror(errno)))")
             close(fd)
             return
         }
         chmod(path, 0o600)
+        isListening = true
         Thread.detachNewThread { [weak self] in
             while true {
                 let client = accept(fd, nil, nil)
@@ -125,16 +160,32 @@ final class CLIServer {
             return
         }
 
-        let response: CLIResponse
-        if let claimed = request.caller, claimed.pid == peer.pid {
-            response = handle(request, caller: CallerInfo(peer: peer, claimed: claimed), connection: fd)
-        } else {
-            response = .failure("refused: the request's caller doesn't match the connection")
+        guard let claimed = request.caller, claimed.pid == peer.pid else {
+            let refusal = CLIResponse.failure("refused: the request's caller doesn't match the connection")
+            if let data = try? JSONEncoder().encode(refusal) { try? session.send(data) }
+            return
         }
+        // Only authenticated requests are counted. Hold the permit until the
+        // sealed response has been delivered or the connection fails; do not
+        // interrupt a request mid-approval or while returning its result.
+        guard UpdateLaunchInterlock.admitsRequests(status: UpdateLaunchInterlock.app.status(),
+                                                   vaultAccessGranted: recoveryAccessGranted),
+              let permit = updateAdmission.admit() else {
+            let refusal = CLIResponse.failure("Keynod update or recovery has paused vault requests. Review the Keynod app before retrying.")
+            if let data = try? JSONEncoder().encode(refusal) { try? session.send(data) }
+            return
+        }
+        defer { updateAdmission.finish(permit) }
+        let response = handle(request, caller: CallerInfo(peer: peer, claimed: claimed, admissionPermit: permit), connection: fd)
         if let data = try? JSONEncoder().encode(response) { try? session.send(data) }
     }
 
     private func handle(_ req: CLIRequest, caller: CallerInfo, connection: Int32) -> CLIResponse {
+        // Questions and denials don't read the vault, so a vault problem must not stop them.
+        if !["ask","deny","mapping"].contains(req.op),
+           let problem=DispatchQueue.main.sync(execute:{Store.shared.loadProblem}) {
+            return .failure(problem)
+        }
         switch req.op {
         case "list": return list()
         case "create": return create(req, caller: caller, connection: connection)
@@ -166,7 +217,7 @@ final class CLIServer {
 
     private func list() -> CLIResponse {
         let iso = ISO8601DateFormatter()
-        let items = secrets().map { secret in
+         let items = secrets().map { secret in
             CLISecret(id: secret.id.uuidString, title: secret.title, details: secret.details, tags: secret.tags,
                       updatedAt: iso.string(from: secret.updatedAt), fields: secret.fields.map {
                 CLIField(label: $0.label, concealed: $0.concealed, value: $0.concealed ? nil : $0.value, filename: $0.filename)
@@ -239,6 +290,7 @@ final class CLIServer {
         let approval: CLIApproval
         do {
             approval = try approvals.authorize(ask, graceKey: nil, note: note,
+                                               admission: updateAdmission, permit: caller.admissionPermit,
                                                abandoned: { CLIProtocol.peerClosed(connection) })
         } catch {
             return .failure(Self.describe(error, label: nil))
@@ -258,7 +310,7 @@ final class CLIServer {
         }
         let text = details.isEmpty ? title : title + "\n" + details
         let result: Result<Secret, Error> = DispatchQueue.main.sync {
-            Result { try Store.shared.addSecret(title: text, fields: fields, values: values) }
+            Result { try Store.shared.addSecret(title:text,fields:fields,values:values,admittedParent:caller.admissionPermit) }
         }
         switch result {
         case .success(let secret): return CLIResponse(ok: true, message: "created \(secret.title) [\(secret.id.uuidString)]")
@@ -285,7 +337,7 @@ final class CLIServer {
         let asker = Asker(caller: caller, purpose: "secret request")
         let note = Self.note(.request, caller: caller, asker: asker, items: [asked.reference])
         let window = SecretRequestWindow(asked, who: Self.oneLine(asker.who, 80), folder: Self.oneLine(asker.cwd, 200, keepEnd: true))
-        let outcome = answer(to: asked, in: window, connection: connection)
+        let outcome = answer(to:asked,in:window,connection:connection,permit:caller.admissionPermit)
         window.close()
         requestLock.withLock { requestLimit.close(outcome, at: Date()) }
         switch outcome {
@@ -297,7 +349,7 @@ final class CLIServer {
         return CLIResponse(ok: true, outcome: outcome.rawValue)
     }
 
-    private func answer(to asked: SecretRequest, in window: SecretRequestWindow, connection: Int32) -> SecretRequest.Outcome {
+    private func answer(to asked:SecretRequest,in window:SecretRequestWindow,connection:Int32,permit:UpdateAdmissionGate.Request)->SecretRequest.Outcome {
         let deadline = Date().addingTimeInterval(SecretRequest.timeout)
         func over() -> SecretRequest.Outcome? {
             if CLIProtocol.peerClosed(connection) { return .withdrawn }
@@ -311,7 +363,7 @@ final class CLIServer {
                 do {
                     try approvals.confirmOnMac("add \u{201C}\(asked.reference)\u{201D} to your Vault",
                                                abandoned: { over() != nil || window.isDeclined })
-                    try store(value, for: asked)
+                    try store(value,for:asked,permit:permit)
                     return .stored
                 } catch {
                     if let ended = over() { return ended }
@@ -325,13 +377,13 @@ final class CLIServer {
     }
 
     /// A new secret, always: another one may have taken the title while the window was open.
-    private func store(_ value: Data, for asked: SecretRequest) throws {
+    private func store(_ value:Data,for asked:SecretRequest,permit:UpdateAdmissionGate.Request)throws {
         let field = SecretField(label: asked.field, concealed: true)
         try DispatchQueue.main.sync {
             guard !Self.contains(asked.title, in: Store.shared.secrets) else {
                 throw CLIError(SecretRequest.alreadyExists(asked.title))
             }
-            _ = try Store.shared.addSecret(title: asked.title, fields: [field], values: [field.id: value])
+            _ = try Store.shared.addSecret(title:asked.title,fields:[field],values:[field.id:value],admittedParent:permit)
         }
     }
 
@@ -371,6 +423,7 @@ final class CLIServer {
         let approval: CLIApproval
         do {
             approval = try approvals.authorize(ask, graceKey: nil, note: note,
+                                               admission: updateAdmission, permit: caller.admissionPermit,
                                                abandoned: { CLIProtocol.peerClosed(connection) })
         } catch {
             return .failure(Self.describe(error, label: nil))
@@ -381,8 +434,7 @@ final class CLIServer {
             targets.filter { target in
                 guard let secret = Store.shared.secret(target.id) else { return false }
                 if AppModel.shared.selection == secret.id { AppModel.shared.selection = nil }
-                Store.shared.delete(secret.id)
-                return true
+                return Store.shared.delete(secret.id,admittedParent:caller.admissionPermit)
             }
         }
         guard !deleted.isEmpty else { return .failure("nothing was deleted: the secrets are already gone") }
@@ -587,7 +639,8 @@ final class CLIServer {
                 do {
                     // A command stopped while its dialog is up (timeout, cancel, Ctrl-C) withdraws the request.
                     approval = try approvals.authorize(ask, graceKey: purpose == "get" ? nil : key, repeatable: repeatable, note: note,
-                                                       abandoned: { CLIProtocol.peerClosed(connection) })
+                                                       admission: updateAdmission, permit: caller.admissionPermit,
+                                               abandoned: { CLIProtocol.peerClosed(connection) })
                 } catch {
                     return .failure(Self.describe(error, label: nil))
                 }
@@ -692,6 +745,7 @@ final class CLIServer {
         do {
             approval = try approvals.authorize(ask, graceKey: nil,
                                                note: Self.note(.allow, caller: caller, asker: asker, items: review.refs),
+                                               admission: updateAdmission, permit: caller.admissionPermit,
                                                abandoned: { CLIProtocol.peerClosed(connection) })
         } catch {
             return .failure(Self.describe(error, label: nil))
@@ -911,6 +965,7 @@ final class CLIApprovals {
     /// A repeat that the user allowed in the app (`RepeatApprovals`) asks nothing either; the caller adds
     /// it once it has read the keys.
     func authorize(_ ask: ApprovalAsk, graceKey: String?, repeatable: RepeatApprovals.Candidate? = nil, note: ApprovalNote,
+                   admission: UpdateAdmissionGate, permit: UpdateAdmissionGate.Request,
                    abandoned: (() -> Bool)? = nil) throws -> CLIApproval {
         var note = note
         /// Asked before waiting for another request's dialog, and again after.
@@ -935,6 +990,7 @@ final class CLIApprovals {
         let race = ApprovalRace<CLIApproval>()
         let ctx = LAContext()
         var phone: PhoneAsk?
+        defer { phone?.close() }
         var phoneTried = false, macStarted = false
         let dialog = DialogFlag()
         defer { dialog.end() }
@@ -944,8 +1000,9 @@ final class CLIApprovals {
         defer { requestWindow?.close() }
 
         func askPhone() {
+            guard !phoneTried, phone == nil else { return }
             phoneTried = true
-            phone = link.ask(ask, race: race)
+            phone = link.ask(ask, race: race, admission: admission, parent: permit)
         }
         func touchID(phone: Bool) {
             dialog.begin()
@@ -1127,6 +1184,7 @@ struct CallerInfo {
     private static let ownExecutable = AppIdentity.realExecutablePath()
 
     let pid: pid_t
+    let admissionPermit: UpdateAdmissionGate.Request
     /// From the kernel, for the verified pid.
     let argv: [String]
     let cwd: String?
@@ -1173,7 +1231,8 @@ struct CallerInfo {
 
     /// Built right after the request is opened, then the peer is checked to be
     /// the same process still, so these details can't belong to a successor.
-    init(peer: PeerIdentity.Peer, claimed: CLICaller) {
+    init(peer: PeerIdentity.Peer, claimed: CLICaller, admissionPermit: UpdateAdmissionGate.Request) {
+        self.admissionPermit = admissionPermit
         pid = peer.pid
         argv = ProcInfo.argv(pid)
         cwd = ProcInfo.cwd(of: pid)

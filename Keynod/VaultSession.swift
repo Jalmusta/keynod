@@ -1,3 +1,4 @@
+import Verqod
 import AppKit
 import Combine
 import LocalAuthentication
@@ -63,7 +64,13 @@ final class VaultSession: ObservableObject {
     }
 
     /// Reads one concealed value off the main thread.
-    func read(_ id: UUID, reason: String) async throws -> Data {
+    func read(_ id: UUID, reason: String, admittedParent: UpdateAdmissionGate.Request? = nil) async throws -> Data {
+        let gate=CLIServer.shared.updateAdmission
+        let permit:UpdateAdmissionGate.Request?
+        if let admittedParent { permit=gate.retainContinuation(of:admittedParent) }
+        else { permit=gate.admit() }
+        guard let permit else { throw Vault.Message("Keynod is preparing an update; please try again shortly.") }
+        defer { gate.finish(permit) }
         let ctx = try await unlock(reason: reason)
         return try await Task.detached { try Vault.get(id, reason: reason, context: ctx) }.value
     }

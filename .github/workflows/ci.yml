@@ -21,6 +21,12 @@ jobs:
         run: python3 .github/scripts/test-docs.py
       - name: Install XcodeGen
         run: brew install xcodegen
+      - name: Test exact source resolution and packaging (synthetic, unsigned)
+        run: |
+          python3 .github/scripts/test-verqod-packaging.py
+          python3 .github/scripts/test-verqod-feed-plan.py
+      - name: Resolve immutable Verqod source
+        run: python3 scripts/resolve-verqod.py --locked
       - name: Generate Xcode project
         run: make project
       - name: Run unit tests
@@ -33,6 +39,23 @@ jobs:
           xcodebuild -project Keynod.xcodeproj -scheme Keynod -configuration Release \
             -destination 'platform=macOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO build
+      - name: Build native arm64 preview host and separate helper (unsigned)
+        run: |
+          for scheme in Keynod VerqodHelper; do
+            xcodebuild -project Keynod.xcodeproj -scheme "$scheme" -configuration Release \
+              -destination 'generic/platform=macOS' -derivedDataPath build-updater-preview \
+              ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+          done
+          python3 scripts/check-verqod-preview.py \
+            build-updater-preview/Build/Products/Release/Keynod.app \
+            build-updater-preview/Build/Products/Release/VerqodHelper.app --require-locked
+      - name: Preserve native Intel and Apple Silicon manual DMG build support (unsigned)
+        run: |
+          xcodebuild -project Keynod.xcodeproj -scheme Keynod -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath build-manual-preview \
+            ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+          archs="$(/usr/bin/lipo -archs build-manual-preview/Build/Products/Release/Keynod.app/Contents/MacOS/Keynod)"
+          [[ "$archs" == *arm64* && "$archs" == *x86_64* ]]
       - name: Build iOS companion (Simulator)
         run: |
           xcodebuild -project Keynod.xcodeproj -scheme KeynodPhone -configuration Debug \
