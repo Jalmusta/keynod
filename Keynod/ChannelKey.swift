@@ -14,6 +14,10 @@ enum ChannelKey {
     /// Reads the key, creating it on first use. Called by the app before it listens.
     static func loadOrCreate() throws -> (key: SymmetricKey, location: Location) { try key.loadOrCreate() }
 
+    /// An update candidate must prove continuity without creating a new key
+    /// or falling back to an unprotected file.
+    static func loadExistingProtected() throws -> SymmetricKey { try key.loadProtected() }
+
     /// Reads the key the app created. Never creates one in the keychain.
     static func load() throws -> SymmetricKey { try key.load() }
 }
@@ -87,6 +91,16 @@ struct LocalKey {
     }
 
     // MARK: Command
+
+    /// Reads only an existing protected key, without an add/probe or file
+    /// fallback. A missing key is unhealthy for a replacement candidate.
+    func loadProtected() throws -> SymmetricKey {
+        switch readKeychain() {
+        case .found(let data): return SymmetricKey(data: data)
+        case .missing: throw Failure("the \(name) is missing from the protected keychain")
+        case .failed(let status): throw Failure("the \(name) can't be read from the keychain (\(status))")
+        }
+    }
 
     /// Reads the key the app created. Never creates one in the keychain.
     func load() throws -> SymmetricKey {

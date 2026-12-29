@@ -12,7 +12,7 @@ Keynod is a macOS menu-bar app (Swift, SwiftUI/AppKit) that keeps API keys in th
 
 ## Build and test
 
-macOS 14+, Xcode 16+, XcodeGen (`brew install xcodegen`). The Xcode project is generated from `project.yml`; never edit or commit `Keynod.xcodeproj`.
+The independent Verqod Swift package is pinned in `scripts/verqod-source.lock.json`; local development may use a sibling checkout, CI/release must resolve the exact commit/tree. macOS 14+, Xcode 16+, XcodeGen (`brew install xcodegen`) and Python 3. The Xcode project is generated from `project.yml`; never edit or commit `Keynod.xcodeproj`.
 
 ```bash
 make test       # unit tests; no Apple Developer Team ID needed
@@ -24,7 +24,7 @@ A new Swift file under `Keynod/` joins the app automatically; if tests need it, 
 ## Rules
 
 - Never put a real key, token or password in code, tests, fixtures, commit messages or issues. Test fixtures are assembled from pieces (`key("sk-", "proj-", "...")`) so no single line looks like a live key; follow that pattern, and don't add allowlist entries to `.gitleaks.toml` to silence a finding.
-- No new dependencies, network calls, analytics or telemetry. The apps use Apple frameworks only.
+- No unreviewed dependencies, network calls, analytics or telemetry. The Mac preview uses the independently reviewed, dependency-free Verqod Swift package for updates; Apple frameworks provide the remaining functionality. Only explicitly configured, signed official builds may check bounded release metadata or download signed update payloads; source/development builds have no automatic update traffic. Do not expose vault data to the updater. Use an explicit, separate compiled HTTPS metadata origin with exact redirect-free endpoints; immutable tagged AAR assets must retain signed digests and bounded sizes. Never extend validity or reset a monotonic checkpoint to make a feed renewal work. A new network origin, key, executable or entitlement requires explicit threat review.
 - Never print, log or describe a secret's value. Types that hold one print as their kind only (see `KeyCatcher.Finding`).
 - A change to `CLIServer.swift`, `CLI.swift`, `PeerIdentity.swift`, `SecureChannel.swift`, `ChannelKey.swift`, `ApprovalText.swift`, the `Shared/Link*` files or the iPhone keys must say in its pull request how it affects the threat model, and update `SECURITY.md` when it changes what is released, what an approval shows, the socket or channel, or the iPhone link.
 - Never commit `Local.xcconfig` (it holds the contributor's Team ID) or anything under `build/`.

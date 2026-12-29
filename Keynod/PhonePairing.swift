@@ -1,3 +1,4 @@
+import Verqod
 import AppKit
 import CloudKit
 import CoreImage.CIFilterBuiltins
@@ -103,7 +104,15 @@ final class PairingModel: ObservableObject {
             phase = .failed(Self.message(for: LinkError.expired))
             return
         }
-        task = Task { [weak self] in await self?.pair(offer, reply) }
+        let gate=CLIServer.shared.updateAdmission
+        guard let permit=gate.admit() else {
+            phase = .failed("Keynod is preparing an update; please try again shortly.")
+            return
+        }
+        task = Task { [weak self] in
+            defer { gate.finish(permit) }
+            await self?.pair(offer, reply)
+        }
     }
 
     private func pair(_ offer: PairOffer, _ reply: PairReply) async {

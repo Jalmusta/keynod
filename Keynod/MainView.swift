@@ -260,12 +260,26 @@ private struct StayAwakeTopBarButton: View {
 struct MainView: View {
     @ObservedObject var store = Store.shared
     @ObservedObject var app = AppModel.shared
+    @ObservedObject private var updates=KeynodUpdateController.shared
     @State private var dropTargeted = false
 
     var body: some View {
         VStack(spacing: 0) {
-            TopBar()
+            TopBar().disabled(store.updateInProgress)
             Rectangle().fill(Theme.border).frame(height: 1)
+            if let message = (store.updateInProgress || updates.installPhase != .idle)
+                ? (updates.statusMessage ?? "Vault changes and new approvals are paused.")
+                : (store.loadProblem ?? store.sealProblem ?? store.editProblem) {
+                HStack {
+                    Text(message).font(.caption).foregroundStyle(.orange)
+                    Spacer()
+                    if updates.installPhase.canCancel {
+                        Button("Cancel Update"){updates.cancelInstallation()}
+                    }
+                }
+                .frame(maxWidth:.infinity,alignment:.leading).padding(8)
+                .background(Theme.elevated)
+            }
             Group {
                 switch app.section {
                 case .vault: VaultView()
@@ -274,6 +288,7 @@ struct MainView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .disabled(store.updateInProgress || (store.editBlocked && app.section == .vault))
         }
         .background(Theme.bg)
         .ignoresSafeArea()
@@ -282,7 +297,7 @@ struct MainView: View {
         .onChange(of: app.selection) { old, _ in
             if let old, store.secret(old)?.isBlank == true { store.delete(old) }
         }
-        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { app.handleDrop($0) }
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { !store.editBlocked && app.handleDrop($0) }
         .overlay {
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -291,5 +306,30 @@ struct MainView: View {
                     .allowsHitTesting(false)
             }
         }
+    }
+}
+
+/// No normal vault view or secret metadata in a recovery-sealed process.
+struct KeynodRecoveryView: View {
+    @ObservedObject private var updates=KeynodUpdateController.shared
+    var body:some View {
+        VStack(alignment:.leading,spacing:16) {
+            Label("Update recovery required",systemImage:"lock.shield")
+                .font(.title2).bold()
+            Text(updates.statusMessage ?? "Vault requests remain paused.")
+                .fixedSize(horizontal:false,vertical:true)
+            SwiftUI.Link("Official Keynod releases",
+                 destination:URL(string:"https://github.com/OnurrUgur/keynod/releases")!)
+            Spacer()
+            HStack {
+                Button("Verify & Clear Recovery Lock…"){
+                    Task { @MainActor in await updates.verifyManualRecovery() }
+                }.disabled(!updates.recoveryCanVerify || updates.recoveryBusy)
+                Spacer()
+                Button(updates.recoveryCompleted ? "Quit & Reopen Manually" : "Quit Keynod"){
+                    NSApp.terminate(nil)
+                }.disabled(updates.recoveryBusy)
+            }
+        }.padding(24).frame(width:520,height:310)
     }
 }

@@ -5,6 +5,8 @@ enum Prefs {
     enum Key {
         static let keyCatcherEnabled = "keyCatcherEnabled"
         static let alwaysShowsApprovalWindow = "alwaysShowsApprovalWindow"
+        static let automaticUpdateChecks = "automaticUpdateChecks"
+        static let lastSuccessfulUpdateCheck = "lastSuccessfulUpdateCheck"
     }
 
     static var keyCatcherEnabled: Bool {
@@ -63,6 +65,8 @@ struct SettingsSectionView: View {
 struct SettingsView: View {
     @AppStorage(Prefs.Key.keyCatcherEnabled) private var keyCatcherEnabled = true
     @AppStorage(Prefs.Key.alwaysShowsApprovalWindow) private var alwaysShowsApprovalWindow = false
+    @AppStorage(Prefs.Key.automaticUpdateChecks) private var automaticUpdateChecks = true
+    @ObservedObject private var updates = KeynodUpdateController.shared
     @State private var phoneName = PhoneLink.shared.phone?.name
     @State private var confirmingUnpair = false
     @State private var remote = PhoneLink.shared.isRemote
@@ -141,6 +145,27 @@ struct SettingsView: View {
                 Text("Watches for copied API keys (Anthropic, OpenAI, fal.ai, GitHub, AWS, Stripe, PEM keys, JWTs, and more) and offers a floating Save to Vault card. No clipboard history is ever stored.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            Section("Software Updates") {
+                Toggle("Check for updates automatically",isOn:$automaticUpdateChecks)
+                Text("Checks daily while Keynod runs. Installing always requires your explicit action.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let date=updates.lastSuccessfulCheck {
+                    LabeledContent("Last successful check",value:date.formatted(date:.abbreviated,time:.shortened))
+                }
+                if let message=updates.statusMessage {
+                    Text(message).font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Check for Updates…") {
+                    Task { @MainActor in await updates.check() }
+                }
+                if updates.checkpointNeedsRepair {
+                    Button("Resume Interrupted Initial Setup…") {
+                        Task { @MainActor in await updates.resumeInitialSetup() }
+                    }
+                }
+                SwiftUI.Link("Official GitHub Releases", destination: URL(string:"https://github.com/OnurrUgur/keynod/releases")!)
             }
 
             Section("Encrypted Backup") {

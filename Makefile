@@ -12,6 +12,7 @@ TEAM_ID = $(shell sed -n 's|//.*||; s/^[[:space:]]*KEYNOD_TEAM_ID[[:space:]]*=//
 ENTITLEMENTS = $(shell sed -n 's|//.*||; s/^[[:space:]]*KEYNOD_ENTITLEMENTS[[:space:]]*=//p' Local.xcconfig 2>/dev/null | tr -d '[:space:]')
 
 project:
+	python3 scripts/resolve-verqod.py --check-development
 	test -e Local.xcconfig || cp Local.xcconfig.example Local.xcconfig
 	xcodegen generate --quiet
 

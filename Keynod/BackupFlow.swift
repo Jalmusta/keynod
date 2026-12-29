@@ -1,3 +1,4 @@
+import Verqod
 import AppKit
 import UniformTypeIdentifiers
 
@@ -7,19 +8,25 @@ enum BackupFlow {
     private static let type = UTType(filenameExtension: "keynodvault") ?? .data
 
     static func export() {
+        let gate=CLIServer.shared.updateAdmission
+        guard let permit=gate.admit() else { return alert("Update in progress","Please try again shortly.") }
+        var handedToTask=false
+        defer { if !handedToTask { gate.finish(permit) } }
         let secrets = Store.shared.secrets
         guard !secrets.isEmpty else { return alert("Nothing to export", "Your vault has no secrets yet.") }
         guard let passphrase = askPassphrase(
             confirm: true,
             message: "Choose a passphrase (at least 12 characters). Without it, the backup file cannot be decrypted."
         ) else { return }
+        handedToTask=true
         Task {
+            defer { gate.finish(permit) }
             do {
                 var items: [Backup.Item] = []
                 for secret in secrets {
                     var values: [String: Data] = [:]
                     for field in secret.fields where field.concealed {
-                        do { values[field.id.uuidString] = try await VaultSession.shared.read(field.id, reason: "export your Keynod vault") }
+                        do { values[field.id.uuidString] = try await VaultSession.shared.read(field.id, reason: "export your Keynod vault", admittedParent: permit) }
                         catch let e as Vault.Failure where e.status == errSecItemNotFound { continue }
                     }
                     items.append(Backup.Item(secret: secret, values: values))
@@ -39,6 +46,9 @@ enum BackupFlow {
     }
 
     static func importVault() {
+        let gate=CLIServer.shared.updateAdmission
+        guard let permit=gate.admit() else { return alert("Update in progress","Please try again shortly.") }
+        defer { gate.finish(permit) }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [Self.type]
         panel.allowsOtherFileTypes = true
@@ -59,7 +69,7 @@ enum BackupFlow {
                 var values: [UUID: Data] = [:]
                 for (key, data) in item.values { if let id = UUID(uuidString: key) { values[id] = data } }
                 do {
-                    try Store.shared.insertSecret(item.secret, values: values)
+                    try Store.shared.insertSecret(item.secret,values:values,admittedParent:permit)
                     usedFieldIDs.formUnion(fieldIDs)
                     added += 1
                 } catch { failed += 1 }

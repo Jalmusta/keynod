@@ -1,3 +1,4 @@
+import Verqod
 import AppKit
 import Combine
 import Carbon.HIToolbox
@@ -9,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var statusBar: StatusBarController!
     private var hotKey: HotKey?
     private var mainWindow: NSWindow?
+    private var recoveryWindow:NSWindow?
+    private var waitingForCandidate=false
+    private var unsafeStartup=false
     private var awakeObserver: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -20,22 +24,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             alert.runModal()
             exit(1)
         }
-        // One Keynod at a time, before anything reads the vault.
+        // Determine the durable admission policy BEFORE touching any vault,
+        // binding a socket, generating a key, or starting background services.
+        let interlock=UpdateLaunchInterlock(directory:Store.dataDir)
+        let candidateRequested=CommandLine.arguments.contains("--verqod-ready-socket")
+        waitingForCandidate=candidateRequested
+        var activity=interlock.helperActivity()
+        if activity == .unavailable {
+            refuseUnsafeStartup(candidateRequested:candidateRequested)
+            return
+        }
+        var startupMode=UpdateLaunchInterlock.startupMode(status:interlock.status(),
+            helperActive:activity == .active,candidateRequested:candidateRequested)
+        guard startupMode != .blocked else {
+            if candidateRequested {KeynodUpdateController.shared.refuseFailedCandidateStartup()}
+            else {exit(0)}
+            return
+        }
         guard Self.claimSingleInstance() else {
             NSLog("%@", "Keynod: another copy is already running; quitting")
-            exit(0)
+            if candidateRequested {KeynodUpdateController.shared.refuseFailedCandidateStartup()}
+            else {exit(0)}
+            return
         }
-        UserDefaults.standard.register(defaults: [
-            Prefs.Key.keyCatcherEnabled: true,
-        ])
-        // Key Catcher's rules come from the app bundle; a missing or broken file stops
-        // Keynod here rather than when a question is redacted for the iPhone.
-        _ = KeyCatcher.rules
-        Vault.selfTestIfRequested()
-        Backup.selfTestIfRequested()
-        PhoneLink.cleanUpIfRequested()
+        activity=interlock.helperActivity()
+        if activity == .unavailable {
+            refuseUnsafeStartup(candidateRequested:candidateRequested)
+            return
+        }
+        startupMode=UpdateLaunchInterlock.startupMode(status:interlock.status(),
+            helperActive:activity == .active,candidateRequested:candidateRequested)
+        guard startupMode != .blocked else {
+            if candidateRequested {KeynodUpdateController.shared.refuseFailedCandidateStartup()}
+            else {exit(0)}
+            return
+        }
+        Store.configureStartupMode(startupMode)
+        var startupTicket:UpdateAdmissionGate.Drain?
+        if startupMode.requiresSealedAdmission {
+            let gate=CLIServer.shared.updateAdmission
+            guard let ticket=gate.beginDrain(),gate.seal(ticket) else {
+                if candidateRequested {KeynodUpdateController.shared.refuseFailedCandidateStartup()}
+                else {exit(1)}
+                return
+            }
+            startupTicket=ticket
+            Store.shared.updateInProgress=true
+        }
 
-        CLIServer.shared.start()
+        if startupMode == .recovery {
+            // Restricted startup exposes only recovery status and its explicit
+            // authenticated recovery operation. No vault views/export, self
+            // tests, phone sync, pasteboard watcher or fresh key creation.
+            CLIServer.shared.start(startupMode:startupMode)
+            KeynodUpdateController.shared.activateManualRecovery()
+            openRecoveryWindow()
+            return
+        }
+        let candidateStartup=startupMode == .candidate
+        if candidateStartup {
+            guard Store.shared.healthyProtectedContinuity else{
+                KeynodUpdateController.shared.refuseFailedCandidateStartup();return
+            }
+            // A bad rules file cannot crash a replacement before the helper
+            // observes its live identity. Report a typed refusal instead.
+            guard let url=KeyCatcher.rulesURL,
+                  (try? KeyCatcher.loadRules(from:Data(contentsOf:url))) != nil else{
+                KeynodUpdateController.shared.refuseFailedCandidateStartup();return
+            }
+        }
+        UserDefaults.standard.register(defaults:[Prefs.Key.keyCatcherEnabled:true])
+        _=KeyCatcher.rules
+        if !candidateStartup {
+            Vault.selfTestIfRequested()
+            Backup.selfTestIfRequested()
+            PhoneLink.cleanUpIfRequested()
+        }
+        CLIServer.shared.start(startupMode:startupMode)
+        if candidateStartup && !CLIServer.shared.healthyProtectedContinuity {
+            KeynodUpdateController.shared.refuseFailedCandidateStartup();return
+        }
+        if let ticket=startupTicket {
+            KeynodUpdateController.shared.reportStartupIfHealthy(ticket:ticket,
+                onReady:{[weak self] in
+                    self?.waitingForCandidate=false
+                    self?.startNormalUserInterface(candidateStartup:true)
+                },
+                onRecovery:{[weak self] in
+                    self?.waitingForCandidate=false
+                    KeynodUpdateController.shared.activateManualRecovery()
+                    self?.openRecoveryWindow()
+                })
+            return
+        }
+        startNormalUserInterface(candidateStartup:false)
+    }
+
+    @MainActor private func startNormalUserInterface(candidateStartup:Bool) {
         StayAwake.shared.start()
         PasteboardWatcher.shared.start()
 
@@ -56,7 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self?.statusBar.toggle()
         }
 
-        if SetupWindowController.shouldOpenAtLaunch {
+        if !candidateStartup && SetupWindowController.shouldOpenAtLaunch {
             openSetup()
         } else if Store.shared.secrets.isEmpty {
             openMain(select: nil)
@@ -72,7 +157,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             again. See "Development builds" in SECURITY.md.
             """))
         }
-        if !Store.shared.trusted {
+        if let problem=Store.shared.loadProblem {
+            notices.append(Notice(title:"Vault metadata unavailable",
+                text:problem+" No changes to the vault will be saved. Restore a trusted backup before proceeding."))
+        } else if !Store.shared.trusted {
             notices.append(Notice(title: "Check your secrets before the keynod command can use them", text: """
             Keynod's list of secrets (vault.json) was changed outside the app, or has no seal. A changed list \
             could make an approval name a different secret than the one it releases, so the keynod command \
@@ -80,7 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
             Look through the list in the Vault. If every title and field is yours, choose Trust Current Vault \
             (also in the Keynod menu) and confirm with Touch ID.
-            """ + (Store.shared.sealProblem.map { "\n\nThe seal key is unavailable: \($0)." } ?? ""), offersTrust: true))
+            """ + (Store.shared.sealProblem.map { "\n\nThe seal key is unavailable: \($0)." } ?? ""), offersTrust: !Store.shared.editBlocked))
         }
         // Decided by what the keychain answered when the CLI channel key was set up.
         if CLIServer.shared.channelLocation == .file {
@@ -95,6 +183,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                   text: "Keynod couldn't set up the key that protects its command line: \(problem)."))
         }
         present(notices)
+        KeynodUpdateController.shared.startAutomaticChecks()
+    }
+
+    /// No socket, vault/key loading or permission repair happened yet.
+    /// Keep candidate refusal bounded for its supervising helper; a normal
+    /// launch can safely show a blocking error because no CLI is serving.
+    @MainActor private func refuseUnsafeStartup(candidateRequested:Bool) {
+        if candidateRequested {
+            KeynodUpdateController.shared.refuseFailedCandidateStartup()
+            return
+        }
+        unsafeStartup=true
+        NSLog("%@", "Keynod: update coordination directory or lock is unsafe or unavailable")
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps:true)
+        let alert=NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText="Keynod cannot start safely"
+        alert.informativeText="The private Keynod data directory or update coordination lock could not be verified. No vault or protected keys were opened, no permissions were changed, and CLI access remains unavailable. Contact support or verify ownership and permissions before reopening Keynod."
+        alert.addButton(withTitle:"Quit")
+        alert.runModal()
+        exit(1)
     }
 
     // MARK: One copy at a time
@@ -163,25 +273,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// The user's explicit, Touch ID-confirmed word that the secrets listed are theirs.
     @objc private func trustCurrentVault() {
-        guard !Store.shared.trusted else { return }
+        guard !Store.shared.trusted, !Store.shared.editBlocked else { return }
+        let gate=CLIServer.shared.updateAdmission
+        guard let permit=gate.admit() else{return}
         let count = Store.shared.items.count
         let context = LAContext()
         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason:
             "confirm that the \(count) secret\(count == 1 ? "" : "s") listed in Keynod are yours, so the keynod command may release them"
         ) { ok, _ in
             DispatchQueue.main.async {
-                if ok { Store.shared.trustCurrentVault() }
+                defer{gate.finish(permit)}
+                if ok { Store.shared.trustCurrentVault(admittedParent:permit) }
                 context.invalidate()
             }
         }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        menuItem.action == #selector(trustCurrentVault) ? !Store.shared.trusted : true
+        if menuItem.action == #selector(trustCurrentVault) {return !Store.shared.trusted && !Store.shared.editBlocked}
+        if menuItem.action == #selector(checkForUpdates) {
+            menuItem.title=KeynodUpdateController.shared.availableVersion.map{"Install Keynod \($0)\u{2026}"} ?? "Check for Updates\u{2026}"
+        }
+        if let action=menuItem.action,
+            [#selector(newSecret),#selector(deleteSecret),#selector(importVault),#selector(exportVault)].contains(action) {return !Store.shared.editBlocked}
+        return true
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if SetupWindowController.shared.isOpen, mainWindow?.isVisible != true {
+        if waitingForCandidate || unsafeStartup{return false}
+        if let recoveryWindow {
+            NSApp.activate(ignoringOtherApps:true)
+            recoveryWindow.makeKeyAndOrderFront(nil)
+        } else if SetupWindowController.shared.isOpen, mainWindow?.isVisible != true {
             openSetup()
         } else {
             openMain(select: nil)
@@ -189,15 +312,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return true
     }
 
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        if unsafeStartup{return .terminateNow}
+        if waitingForCandidate{return .terminateCancel}
+        if KeynodUpdateController.shared.allowsTermination() {return .terminateNow}
+        KeynodUpdateController.shared.explainBlockedQuit()
+        if let recoveryWindow{recoveryWindow.makeKeyAndOrderFront(nil)}
+        else{openMain(select:nil)}
+        return .terminateCancel
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        if unsafeStartup || recoveryWindow != nil{return}
         StayAwake.shared.stop()
-        PhoneLink.shared.finishPublishingAwake()
-        Store.shared.saveNow()
+        if !Store.shared.updateInProgress {PhoneLink.shared.finishPublishingAwake()}
+        // An authenticated handoff has already durably saved and reverified
+        // metadata. An unhealthy candidate must not make another write.
+        if !Store.shared.updateInProgress {Store.shared.saveNow()}
+    }
+
+    /// An update prompt is a sheet; never run an AppKit modal loop that blocks
+    /// the CLI's main-queue requests. Automatic checks don't invoke this at all.
+    @MainActor
+    func presentUpdateAlert(title:String,text:String,primary:String,secondary:String?) async -> Bool {
+        if recoveryWindow==nil {openMain(select:nil)}
+        guard let window=recoveryWindow ?? mainWindow else{return false}
+        // AppKit may keep attachedSheet non-nil until the preceding completion
+        // handler unwinds. Queue the explicit prompt rather than dropping it.
+        while window.attachedSheet != nil {
+            guard !Task.isCancelled,window.isVisible else{return false}
+            do{try await Task.sleep(nanoseconds:100_000_000)}catch{return false}
+        }
+        guard window.isVisible,!Task.isCancelled else{return false}
+        let alert=NSAlert()
+        alert.messageText=title;alert.informativeText=text
+        alert.addButton(withTitle:primary)
+        if let secondary{alert.addButton(withTitle:secondary)}
+        return await withCheckedContinuation { continuation in
+            alert.beginSheetModal(for:window) { response in
+                continuation.resume(returning:response == .alertFirstButtonReturn)
+            }
+        }
+    }
+
+    // MARK: Recovery-only window
+
+    @MainActor private func openRecoveryWindow() {
+        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:520,height:310),
+            styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
+        window.title="Keynod Update Recovery"
+        window.isReleasedWhenClosed=false
+        window.contentView=NSHostingView(rootView:KeynodRecoveryView())
+        window.delegate=self;window.center()
+        recoveryWindow=window
+        let main=NSMenu(),holder=NSMenuItem(),menu=NSMenu(title:"Keynod")
+        let quit=NSMenuItem(title:"Quit Keynod",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        menu.addItem(quit);holder.submenu=menu;main.addItem(holder);NSApp.mainMenu=main
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps:true);window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowShouldClose(_ sender:NSWindow)->Bool {
+        if sender===recoveryWindow {
+            if KeynodUpdateController.shared.allowsTermination(){return true}
+            KeynodUpdateController.shared.explainBlockedQuit()
+            return false
+        }
+        return true
     }
 
     // MARK: Main window
 
     func openMain(select id: UUID?) {
+        if waitingForCandidate || unsafeStartup{return}
+        if let recoveryWindow{recoveryWindow.makeKeyAndOrderFront(nil);return}
         if mainWindow == nil {
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: MainWindow.defaultSize),
@@ -239,6 +427,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let recoveryWindow,(notification.object as? NSWindow)===recoveryWindow {
+            NSApp.terminate(nil);return
+        }
         guard (notification.object as? NSWindow) === mainWindow else { return }
         settleDockIcon(windowOpen: SetupWindowController.shared.isOpen)
         VaultSession.shared.lock()
@@ -249,6 +440,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc private func newSecret() {
         openMain(section: .vault)
         AppModel.shared.newSecret()
+    }
+
+    @objc private func checkForUpdates() {
+        Task { @MainActor in await KeynodUpdateController.shared.check() }
     }
 
     @objc private func openSettings() {
@@ -315,6 +510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         submenu("Keynod", [
             item("Settings\u{2026}", #selector(openSettings), ",", target: self),
+            item("Check for Updates\u{2026}", #selector(checkForUpdates), "", target: self),
             item("Set Up Keynod\u{2026}", #selector(openSetup), "", target: self),
             item("Recent Approvals", #selector(openApprovals), "", target: self),
             item("Trust Current Vault\u{2026}", #selector(trustCurrentVault), "", target: self),

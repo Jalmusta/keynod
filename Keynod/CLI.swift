@@ -1321,6 +1321,11 @@ enum CLI {
             return CLIError("Keynod isn't running: \(path) is held by another program (\(foreign)). "
                 + "Nothing was sent. If you just rebuilt Keynod, quit the old copy and try again.")
         }
+        // Do not use even an already-running socket through a durable
+        // pending/invalid update marker. The server also seals admission at
+        // restricted startup; this is defense in depth for stale clients.
+        guard UpdateLaunchInterlock(directory:Store.dataDir).status() == .clear
+            else{throw CLIError(UpdateLaunchInterlock.Failure().description)}
         if let fd = attempt() { return fd }
         guard Store.dataDirOverride == nil else { throw notRunning("Keynod isn't running") }
         // argv[0] is just "keynod" when run through PATH: use the real executable.
@@ -1332,7 +1337,18 @@ enum CLI {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-gj", appURL.path]
-        do { try p.run(); p.waitUntilExit() } catch { throw CLIError("could not launch Keynod") }
+        do {
+            try UpdateLaunchInterlock(directory:Store.dataDir).withLaunchPermit {
+                // Check and LaunchServices request are serialized with the
+                // updater's exclusive marker creation.
+                try p.run()
+                p.waitUntilExit()
+            }
+        } catch let update as UpdateLaunchInterlock.Failure {
+            throw CLIError(update.description)
+        } catch {
+            throw CLIError("could not launch Keynod")
+        }
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
             usleep(150_000)

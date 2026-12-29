@@ -1,3 +1,4 @@
+import Verqod
 import CryptoKit
 import Foundation
 
@@ -6,6 +7,11 @@ import Foundation
 /// Concealed values never touch disk here — they live in the Keychain via `Vault`.
 final class Store: ObservableObject {
     static let shared = Store()
+    /// Set by AppDelegate before the first store access. Recovery/candidate
+    /// processes must never generate a replacement protected key.
+    private static var startupMode:UpdateLaunchInterlock.StartupMode = .normal
+    static func configureStartupMode(_ mode:UpdateLaunchInterlock.StartupMode) {startupMode=mode}
+    private let requiresExistingProtectedKeys:Bool
 
     @Published private(set) var items: [Secret] = []
     /// False when `vault.json` has no valid seal (see `VaultSeal`): the command
@@ -13,6 +19,30 @@ final class Store: ObservableObject {
     @Published private(set) var trusted = true
     /// Why the seal key is unavailable, if it is.
     private(set) var sealProblem: String?
+    /// A failed load is not a new empty vault. Keep the original bytes untouched.
+    @Published private(set) var loadProblem: String?
+    @Published var updateInProgress = false
+    @Published private(set) var editProblem: String?
+    private var persistedMetadata: VaultSeal.MetadataState = .absent
+
+    var editBlocked: Bool { updateInProgress || loadProblem != nil || sealProblem != nil }
+    /// Used only after real startup and after a durable save at handoff.
+    /// Re-read the exact sealed record; the in-memory trust bit alone is insufficient.
+    var healthyForUpdate: Bool {
+        trusted && loadProblem == nil && sealProblem == nil && persistedMetadata.readyForUpdate &&
+            VaultSeal.loadMetadata(at: fileURL, key: sealKey) == persistedMetadata
+    }
+    /// Recovery additionally verifies the current DPK key, not just the
+    /// in-memory copy loaded during startup.
+    var healthyProtectedContinuity:Bool {
+        guard healthyForUpdate,let key=try? VaultSealKey.key.loadProtected() else{return false}
+        return VaultSeal.loadMetadata(at:fileURL,key:key)==persistedMetadata
+    }
+    var mayPrepareUpdate: Bool {
+        trusted && loadProblem == nil && sealProblem == nil && sealKey != nil &&
+            VaultSeal.loadMetadata(at: fileURL, key: sealKey) == persistedMetadata
+    }
+
 
     let fileURL: URL
     private var pendingSave: DispatchWorkItem?
@@ -41,12 +71,17 @@ final class Store: ObservableObject {
     }
 
     private init() {
-        Self.makeDataDir()
+        requiresExistingProtectedKeys=Self.startupMode.requiresExistingKeys || CommandLine.arguments.contains("--verqod-ready-socket")
+        if !requiresExistingProtectedKeys {Self.makeDataDir()}
         fileURL = Self.dataDir.appendingPathComponent("vault.json")
-        // A file written by an older build may still be world-readable.
-        if FileManager.default.fileExists(atPath: fileURL.path) { chmod(fileURL.path, 0o600) }
         do {
-            sealKey = try VaultSealKey.key.loadOrCreate().key
+            // The prior host must have stored these keys. A replacement must
+            // not create new ones and claim continuity after a keychain loss.
+            if requiresExistingProtectedKeys {
+                sealKey = try VaultSealKey.key.loadProtected()
+            } else {
+                sealKey = try VaultSealKey.key.loadOrCreate().key
+            }
         } catch {
             sealKey = nil
             sealProblem = "\(error)"
@@ -56,9 +91,11 @@ final class Store: ObservableObject {
     }
 
     /// The user confirmed (with Touch ID, in the app) that the secrets listed are theirs.
-    func trustCurrentVault() {
+    func trustCurrentVault(admittedParent:UpdateAdmissionGate.Request?=nil) {
+        guard let work=mutationPermit(admittedParent) else{return}
+        defer{CLIServer.shared.updateAdmission.finish(work)}
         trusted = true
-        saveNow()
+        if !saveNow() { trusted = false }
     }
 
     /// Creates the data folder readable by this user only (0700). A folder
@@ -84,32 +121,56 @@ final class Store: ObservableObject {
     }
 
     // MARK: Mutations
+    // Existing authenticated CLI/backup work may finish through its parent
+    // permit during drain. New UI mutations cannot start after drain begins.
+    private func mutationPermit(_ parent:UpdateAdmissionGate.Request?=nil)->UpdateAdmissionGate.Request? {
+        guard loadProblem == nil, sealProblem == nil else {
+            editProblem = "Vault metadata could not be loaded safely. Restore a trusted backup or restart after resolving the problem."
+            return nil
+        }
+        let gate=CLIServer.shared.updateAdmission
+        if let parent { return gate.retainContinuation(of:parent) }
+        guard let permit = gate.admit() else {
+            editProblem = "Keynod is preparing an update; this edit was not saved. Try again after the update or restart."
+            return nil
+        }
+        editProblem = nil
+        return permit
+    }
 
     func update(_ id: UUID, text: String) {
+        guard let work=mutationPermit() else{return}
+        defer{CLIServer.shared.updateAdmission.finish(work)}
         guard let i = items.firstIndex(where: { $0.id == id }), items[i].text != text else { return }
         items[i].text = text
         items[i].updatedAt = Date()
         scheduleSave()
     }
 
-    func delete(_ id: UUID) {
+    @discardableResult
+    func delete(_ id: UUID,admittedParent:UpdateAdmissionGate.Request?=nil)->Bool {
+        guard let work=mutationPermit(admittedParent) else{return false}
+        defer{CLIServer.shared.updateAdmission.finish(work)}
         if let item = secret(id) {
             for field in item.fields where field.concealed { try? Vault.delete(field.id) }
         }
         items.removeAll { $0.id == id }
         scheduleSave()
+        return true
     }
 
     /// Concealed `values` (keyed by field id) go to the Vault first; if any
     /// write fails nothing is added.
     @discardableResult
-    func addSecret(title: String, fields: [SecretField], values: [UUID: Data] = [:]) throws -> Secret {
-        try insertSecret(Secret(title: title, fields: fields), values: values)
+    func addSecret(title: String, fields: [SecretField], values: [UUID: Data] = [:],admittedParent:UpdateAdmissionGate.Request?=nil) throws -> Secret {
+        try insertSecret(Secret(title: title, fields: fields), values: values,admittedParent:admittedParent)
     }
 
     /// Adds an existing secret (backup import) with its concealed values.
     @discardableResult
-    func insertSecret(_ secret: Secret, values: [UUID: Data]) throws -> Secret {
+    func insertSecret(_ secret: Secret, values: [UUID: Data],admittedParent:UpdateAdmissionGate.Request?=nil) throws -> Secret {
+        guard let work=mutationPermit(admittedParent) else{throw Vault.Message("Keynod is preparing an update; please try again shortly.")}
+        defer{CLIServer.shared.updateAdmission.finish(work)}
         var secret = secret
         var written: [UUID] = []
         do {
@@ -128,6 +189,8 @@ final class Store: ObservableObject {
     }
 
     func addField(_ field: SecretField, value: Data? = nil, to id: UUID) throws {
+        guard let work=mutationPermit() else{throw Vault.Message("Keynod is preparing an update; please try again shortly.")}
+        defer{CLIServer.shared.updateAdmission.finish(work)}
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
         var field = field
         if field.concealed, let value { try Vault.set(value, for: field.id); field.hasValue = true }
@@ -137,6 +200,8 @@ final class Store: ObservableObject {
 
     /// Plain metadata only: label, and the value of a non-concealed field.
     func updateField(_ fieldID: UUID, in id: UUID, label: String? = nil, plainValue: String? = nil) {
+        guard let work=mutationPermit() else{return}
+        defer{CLIServer.shared.updateAdmission.finish(work)}
         guard let i = items.firstIndex(where: { $0.id == id }),
               let j = items[i].fields.firstIndex(where: { $0.id == fieldID }) else { return }
         if let label { items[i].fields[j].label = label }
@@ -146,6 +211,8 @@ final class Store: ObservableObject {
 
     /// Writes a concealed value straight to the Vault; it never touches `vault.json`.
     func setConcealedValue(_ data: Data, fieldID: UUID, in id: UUID, filename: String? = nil) throws {
+        guard let work=mutationPermit() else{throw Vault.Message("Keynod is preparing an update; please try again shortly.")}
+        defer{CLIServer.shared.updateAdmission.finish(work)}
         guard let i = items.firstIndex(where: { $0.id == id }),
               let j = items[i].fields.firstIndex(where: { $0.id == fieldID && $0.concealed }) else { return }
         try Vault.set(data, for: fieldID)
@@ -155,6 +222,8 @@ final class Store: ObservableObject {
     }
 
     func removeField(_ fieldID: UUID, from id: UUID) {
+        guard let work=mutationPermit() else{return}
+        defer{CLIServer.shared.updateAdmission.finish(work)}
         guard let i = items.firstIndex(where: { $0.id == id }),
               let j = items[i].fields.firstIndex(where: { $0.id == fieldID }) else { return }
         if items[i].fields[j].concealed { try? Vault.delete(fieldID) }
@@ -170,20 +239,25 @@ final class Store: ObservableObject {
     // MARK: Persistence
 
     private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let opened = VaultSeal.open(data, key: sealKey)
-        if let decoded = try? decoder.decode([Secret].self, from: opened.list) {
+        persistedMetadata = VaultSeal.loadMetadata(at:fileURL,key:sealKey,tightenPermissions:!requiresExistingProtectedKeys)
+        switch persistedMetadata {
+        case .absent:
+            // A fresh normal install may start empty; a replacement is
+            // unhealthy without a sealed file, even if the vault was empty.
+            if requiresExistingProtectedKeys {
+                trusted = false
+                loadProblem = "The vault metadata is missing."
+            }
+        case .loaded(let decoded, let sealed):
             items = decoded
-            trusted = VaultSeal.trusted(sealed: opened.sealed, secretCount: decoded.count)
+            trusted = requiresExistingProtectedKeys ? sealed : VaultSeal.trusted(sealed: sealed, secretCount: decoded.count)
+            if requiresExistingProtectedKeys && !sealed {loadProblem="The vault metadata's protected seal could not be verified."}
             if !trusted { NSLog("%@", "Keynod: vault.json has no valid seal; the command line releases nothing until it is confirmed") }
-        } else {
-            // Never overwrite a file we couldn't read; keep a copy aside.
-            let backup = fileURL.deletingPathExtension().appendingPathExtension("corrupt-\(Int(Date().timeIntervalSince1970)).json")
-            try? FileManager.default.copyItem(at: fileURL, to: backup)
-            chmod(backup.path, 0o600)
+        case .unreadable, .corrupt:
+            trusted = false
+            loadProblem = "The vault metadata could not be read or decoded. The original file is unchanged."
         }
+        if sealProblem != nil { trusted = false }
     }
 
     private func scheduleSave() {
@@ -193,17 +267,29 @@ final class Store: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
-    func saveNow() {
+    @discardableResult
+    func saveNow() -> Bool {
         pendingSave?.cancel()
         pendingSave = nil
+        // A candidate/recovery launch may not rewrite vault metadata while
+        // its startup admission gate remains sealed.
+        guard !(requiresExistingProtectedKeys && updateInProgress),
+              loadProblem == nil, sealProblem == nil, let sealKey else { return false }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let list = try? encoder.encode(items) else { return }
-        // Sealed only while trusted: an unconfirmed vault stays unconfirmed on disk too.
-        let data = trusted ? sealKey.map { VaultSeal.seal(list, key: $0) } ?? list : list
-        // Titles, usernames and Key IDs: readable by this user only.
-        guard (try? data.write(to: fileURL, options: .atomic)) != nil else { return }
-        chmod(fileURL.path, 0o600)
+        guard let list = try? encoder.encode(items) else { return false }
+        do {
+            persistedMetadata=try VaultSeal.saveMetadata(at:fileURL,list:list,key:sealKey,
+                trusted:trusted,expected:persistedMetadata)
+            return true
+        }catch VaultSeal.MetadataSaveFailure.changed{
+            trusted=false
+            loadProblem="Vault metadata changed outside Keynod. The file has not been overwritten."
+        }catch{
+            trusted=false
+            loadProblem="Vault metadata could not be durably written and verified."
+        }
+        return false
     }
 }

@@ -1,3 +1,4 @@
+import Verqod
 import AppKit
 import CloudKit
 import CryptoKit
@@ -42,8 +43,11 @@ final class PhoneAsk {
     private var current: UUID?
     private var closed = false
     private let cloud: LinkCloud
+    private let finished: () -> Void
 
-    fileprivate init(_ cloud: LinkCloud) { self.cloud = cloud }
+    fileprivate init(_ cloud: LinkCloud, finished: @escaping () -> Void) {
+        self.cloud = cloud; self.finished = finished
+    }
 
     fileprivate func attach(_ task: Task<Void, Never>) {
         lock.lock(); defer { lock.unlock() }
@@ -59,12 +63,22 @@ final class PhoneAsk {
 
     func close() {
         lock.lock()
+        guard !closed else { lock.unlock(); return }
         closed = true
         let task = self.task, id = current
         self.task = nil
         lock.unlock()
         task?.cancel()
-        if let id { Task.detached { [cloud] in await cloud.delete([Link.requestName(id), Link.responseName(id)]) } }
+        // Preserve prompt withdrawal. Retain the update admission continuation
+        // until BOTH the polling task and detached cloud cleanup have ended.
+        // A drain timeout must postpone the update, never force-kill this task.
+        Task.detached { [cloud, finished] in
+            if let id { await cloud.delete([Link.requestName(id), Link.responseName(id)]) }
+            await task?.value
+            // A cancelled in-flight upload can finish after the first delete.
+            if let id { await cloud.delete([Link.requestName(id), Link.responseName(id)]) }
+            finished()
+        }
     }
 }
 
@@ -296,6 +310,9 @@ final class PhoneLink {
     }
 
     func unpair() {
+        let gate=CLIServer.shared.updateAdmission
+        guard let permit=gate.admit() else{return}
+        defer{gate.finish(permit)}
         lock.withLock {
             LinkKeychain.delete(service: Service.link, account: Account.phone)
             LinkKeychain.deleteAll(service: Service.remote)
@@ -323,7 +340,11 @@ final class PhoneLink {
     }
 
     @discardableResult
-    private func apply(_ mode: LinkMode) -> Bool {
+    private func apply(_ mode: LinkMode,admittedParent:UpdateAdmissionGate.Request?=nil) -> Bool {
+        let gate=CLIServer.shared.updateAdmission
+        let work=admittedParent.map{gate.retainContinuation(of:$0)} ?? gate.admit()
+        guard let work else{return false}
+        defer{gate.finish(work)}
         let applied: Bool = lock.withLock {
             if let current = loadedMode(), current.at >= mode.at { return false }
             guard (try? LinkKeychain.save(try LinkCoding.encode(mode), service: Service.link, account: Account.mode)) != nil else {
@@ -338,9 +359,15 @@ final class PhoneLink {
     }
 
     func setRemote(_ on: Bool) {
+        let gate=CLIServer.shared.updateAdmission
+        guard let permit=gate.admit() else{return}
+        var handedToTask=false
+        defer{if !handedToTask{gate.finish(permit)}}
         let mode = LinkMode(remote: on, at: Date(), by: "mac")
-        guard isPaired, apply(mode) else { return }
+        guard isPaired, apply(mode,admittedParent:permit) else { return }
+        handedToTask=true
         Task.detached {
+            defer{gate.finish(permit)}
             do {
                 let signed = try LinkFlow.makeMode(remote: mode.remote, by: mode.by, now: mode.at, signer: try self.macSigner())
                 let cloud = self.cloud(for: self.phone)
@@ -357,12 +384,17 @@ final class PhoneLink {
     // MARK: Stay awake
 
     func publishAwake(until: Date?) {
+        let gate=CLIServer.shared.updateAdmission
+        guard let permit=gate.admit() else{return}
         lock.withLock {
             awakeUntil = until
             awakeDirty = true
         }
-        guard LinkCloud.shared.isConfigured else { return }
-        Task.detached { [self] in await flushAwake() }
+        guard LinkCloud.shared.isConfigured else {gate.finish(permit);return}
+        Task.detached { [self] in
+            defer{gate.finish(permit)}
+            await flushAwake()
+        }
     }
 
     func finishPublishingAwake(timeout: TimeInterval = 2) {
@@ -405,12 +437,13 @@ final class PhoneLink {
         }
     }
 
-    private func syncMode(from records: [CKRecord], phone: PairedPhone, mac: LinkSigner) {
+    private func syncMode(from records: [CKRecord], phone: PairedPhone, mac: LinkSigner,
+                          admittedParent:UpdateAdmissionGate.Request) {
         guard let record = records.first(where: { $0.recordID.recordName == Link.modeName }),
               let payload = record.data(Link.Field.payload), let signature = record.data(Link.Field.signature) else { return }
         let keys = [phone.denyKey, phone.approveKey, mac.signingPublicKey.x963Representation]
         do {
-            apply(try LinkFlow.checkMode(payload: payload, signature: signature, keys: keys))
+            apply(try LinkFlow.checkMode(payload: payload, signature: signature, keys: keys),admittedParent:admittedParent)
         } catch {
             NSLog("%@", "Keynod iPhone: ignoring remote mode record that didn't verify: \(error)")
         }
@@ -418,16 +451,26 @@ final class PhoneLink {
 
     private func syncModeForever() async {
         while true {
-            refreshKeepAwake()
-            await flushAwake()
-            if let phone, let mac = try? macSigner() {
-                let cloud = self.cloud(for: phone)
-                if let records = try? await listZone(cloud) {
-                    syncMode(from: records, phone: phone, mac: mac)
-                    await runCommands(in: records, phone: phone, cloud: cloud)
-                }
-            }
+            await syncModeOnce()
             try? await Task.sleep(for: .seconds(10))
+        }
+    }
+
+    private func syncModeOnce() async {
+        // Maintain admission through cloud reads, authenticated local commands,
+        // and their cleanup; a drain must not interrupt an already admitted
+        // request or let a new remote command begin during replacement.
+        let gate=CLIServer.shared.updateAdmission
+        guard let permit=gate.admit() else{return}
+        defer{gate.finish(permit)}
+        refreshKeepAwake()
+        await flushAwake()
+        if let phone,let mac=try? macSigner() {
+            let cloud=self.cloud(for:phone)
+            if let records=try? await listZone(cloud) {
+                syncMode(from:records,phone:phone,mac:mac,admittedParent:permit)
+                await runCommands(in:records,phone:phone,cloud:cloud)
+            }
         }
     }
 
@@ -490,20 +533,20 @@ final class PhoneLink {
             }
             await cloud.delete([record.recordID.recordName])
             guard let command, lock.withLock({ ranCommands.insert(command.id).inserted }) else { continue }
-            perform(command.action)
+            await perform(command.action)
         }
     }
 
-    private func perform(_ action: String) {
+    private func perform(_ action: String) async {
         switch action {
         case "lock":
             if !Self.lockScreen() { Self.runTool("/usr/bin/pmset", ["displaysleepnow"]) }
         case "sleep":
             Self.runTool("/usr/bin/pmset", ["sleepnow"])
         case "awake-on":
-            Task { @MainActor in StayAwake.shared.turnOn() }
+            await MainActor.run { StayAwake.shared.turnOn() }
         case "awake-off":
-            Task { @MainActor in StayAwake.shared.turnOff() }
+            await MainActor.run { StayAwake.shared.turnOff() }
         default:
             NSLog("%@", "Keynod iPhone: ignored unknown command (\(action.prefix(24)))")
         }
@@ -525,7 +568,7 @@ final class PhoneLink {
         process.arguments = arguments
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { NSLog("%@", "Keynod iPhone: could not run \(path): \(error)") }
+        do { try process.run();process.waitUntilExit() } catch { NSLog("%@", "Keynod iPhone: could not run \(path): \(error)") }
     }
 
     // MARK: Cleanup
@@ -534,6 +577,9 @@ final class PhoneLink {
     /// there belongs to another Mac.
     @discardableResult
     func cleanUp() async -> Int {
+        let gate=CLIServer.shared.updateAdmission
+        guard let permit=gate.admit() else{return 0}
+        defer{gate.finish(permit)}
         guard await LinkCloud.shared.isAvailable() else { return 0 }
         let own = self.cloud(for: phone)
         let hasOwn = own !== LinkCloud.shared
@@ -728,7 +774,8 @@ final class PhoneLink {
 
     // MARK: Asking the phone
 
-    func ask(_ ask: ApprovalAsk, race: ApprovalRace<CLIApproval>) -> PhoneAsk? {
+    func ask(_ ask: ApprovalAsk, race: ApprovalRace<CLIApproval>,
+             admission: UpdateAdmissionGate, parent: UpdateAdmissionGate.Request) -> PhoneAsk? {
         guard LinkCloud.shared.isConfigured, let phone = self.phone else { return nil }
         var seen = Set<UUID>()
         var ask = ask
@@ -737,7 +784,8 @@ final class PhoneLink {
             return nil
         }
         let cloud = self.cloud(for: phone)
-        let handle = PhoneAsk(cloud)
+        guard let continuation = admission.retainContinuation(of: parent) else { return nil }
+        let handle = PhoneAsk(cloud) { admission.finish(continuation) }
         handle.attach(Task.detached(priority: .userInitiated) { [self] in
             await run(ask, phone: phone, cloud: cloud, race: race, handle: handle)
         })

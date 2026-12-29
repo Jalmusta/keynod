@@ -159,3 +159,14 @@ The DMG on the Releases page is built from a fresh clone of a `v*` tag that is o
 ## Reporting vulnerabilities
 
 Please report security issues privately through GitHub Security Advisories, not in a public issue.
+
+
+## Update engine (development preview)
+
+Published v0.5.0 is updated manually through the official notarized DMG. The independent Verqod Swift package in this preview uses Apple system frameworks and contains no third-party Swift package dependencies. No current build has a sealed production updater configuration and do not automatically query a feed. A future automatic-update build must embed the reviewed root public key and restrictive release origins in signed configuration, verify signed release authorization and payload hashes, require the same Developer ID and exact entitlements, and authenticate a separate signed helper before any rootless replacement.
+
+The helper's dedicated Data Protection Keychain group is distinct from the Keynod vault group. It must not read vault secrets, widen entitlements or provision a missing checkpoint implicitly during updates. Failure, unsupported architecture, missing configuration or unresolved recovery must block automatic replacement and offer the manual official release path. An isolated, signed and notarized test build of Keynod with a synthetic vault updated itself successfully on 29 December 2026. That does not establish production safety: a real HTTPS feed, a paired iPhone and an existing user's vault were not tested, and Verqod changed slightly afterwards.
+
+Open before any release that switches updates on: an update interrupted at the wrong moment leaves Keynod in recovery-only mode, where the vault and the `keynod` command stay closed until a matching signed release and valid metadata are available.
+
+The first planned automatic path is a native thin arm64 build; Intel users retain the manual universal DMG. Exact signing/packaging, initial checkpoint provisioning and real product recovery remain release gates. Metadata must use a separately compiled, stable redirect-free HTTPS origin; its signed manifest cannot exceed 30 days and root authorization cannot exceed 90 days. Refresh requires higher sequence and unchanged authenticated immutable release asset bytes. The human manual release URL and immutable GitHub AAR origin are separate from this trust policy. Unknown/expired/unavailable metadata fails closed. The updater's download/check network traffic is limited to configured release metadata/assets; it is not telemetry and must not include user secrets. A protected interrupted-update marker must not be reset; explicit authenticated recovery requires a matching official signed thin recovery artifact and verified current metadata, not the ordinary universal manual DMG. No claim of a fully compromised macOS or same-user hostile process guarantee is made. See [release gates](docs/RELEASING.md#verqod-update-candidate).

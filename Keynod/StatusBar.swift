@@ -139,6 +139,7 @@ struct QuickVaultPopover: View {
 
     @ObservedObject var state: QuickVaultState
     @ObservedObject private var store = Store.shared
+    @ObservedObject private var updates = KeynodUpdateController.shared
     @ObservedObject private var pending = PendingQuestions.shared
     @ObservedObject private var repeats = RepeatApprovals.shared
     @ObservedObject private var requests = RequestWindows.shared
@@ -156,7 +157,20 @@ struct QuickVaultPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let id = state.openedSecretID, let secret = store.secret(id) {
+            if let status=updates.statusMessage {
+                HStack {
+                    Text(status).font(.caption).foregroundStyle(Theme.textSecondary)
+                    if updates.installPhase.canCancel {
+                        Button("Cancel Update"){updates.cancelInstallation()}.controlSize(.small)
+                    } else if !store.updateInProgress && updates.installPhase == .idle {
+                        Button("Review") {onClose();Task { @MainActor in await updates.check() }}
+                            .controlSize(.small)
+                    }
+                }
+            }
+            if store.updateInProgress {
+                Text("Vault requests are paused during the update.").font(.caption).foregroundStyle(.orange)
+            } else if let id = state.openedSecretID, let secret = store.secret(id) {
                 QuickSecretView(
                     secret: secret,
                     selected: state.selectedFieldID,
@@ -174,7 +188,8 @@ struct QuickVaultPopover: View {
                     pendingBanner
                 }
                 ForEach(repeats.active) { repeatBanner($0) }
-                secretList
+                if let problem=store.loadProblem {Text(problem).font(.caption).foregroundStyle(.orange)}
+                else {secretList}
             }
 
             if let msg = state.statusMessage {
@@ -185,7 +200,7 @@ struct QuickVaultPopover: View {
             }
 
             Rectangle().fill(Theme.border).frame(height: 1)
-            footer
+            footer.disabled(store.updateInProgress)
         }
         .padding(12)
         .frame(width: Self.width)

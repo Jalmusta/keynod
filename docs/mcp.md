@@ -1,32 +1,123 @@
 # Keynod MCP server
 
-`keynod mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server built into the `keynod` command. It lets Claude Code (or another MCP client) find your secrets by name and run commands with them, without a value ever reaching the agent.
+`keynod mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server built into the `keynod` command. It lets Claude Code (or another MCP client) find your secrets by name and run approved commands with them without passing raw key values as tool arguments or direct tool results. An approved command can still misuse or intentionally reveal its environment.
 
-It adds no new way to get a value. Every command it runs goes through `keynod run`, with the same approval, the same checks in the app, and the same output masking.
+It provides no tool that directly returns a value. A command you approve still receives it and can misuse it; output masking is a guardrail, not confinement. Every command it runs goes through `keynod run`, with the same approval, the same checks in the app, and the same output masking.
 
 ## Set it up
 
-You need Keynod installed with `keynod` on your PATH (`make install` links it at `~/.local/bin/keynod`; see the [install guide](install.md)).
+Install Keynod and use **Set Up Keynod** to link the CLI at `~/.local/bin/keynod` (see the [install guide](install.md)). Confirm `command -v keynod` points to that CLI link. Use its absolute path, including the lowercase `keynod` name; do not replace it with the GUI app's differently named executable. The client starts `keynod mcp` as a local **stdio** server, on the same Mac.
 
-For all your projects:
+| Local client | Configuration | Current evidence |
+| --- | --- | --- |
+| Claude Code | CLI, or a trusted project .mcp.json | Published v0.5.0 and unsigned preview: actual local CLI list reported Connected in isolated HOME; approval/cancellation not run. |
+| Codex CLI / desktop local host | CLI, or config.toml | Published v0.5.0 and unsigned preview: actual local CLI add/list enabled in isolated HOME; tool execution/approval not run. |
+| Claude Desktop (local MCP) | Developer config JSON | Standard local stdio config documented by MCP; live client/approval test pending. |
+| Google Antigravity App / CLI / IDE | MCP CLI or config JSON | Published v0.5.0 and unsigned preview: actual Antigravity CLI add/list enabled in isolated HOME; tool execution/approval and App/IDE not run. |
+| Remote cloud-only session, Windows, Linux | Not supported | No local macOS Keychain or approval app on that machine. |
+
+The published v0.5.0 DMG matched the GitHub API release asset digest and passed signature/Gatekeeper checks. Its local CLI and the unsigned development candidate both passed raw MCP initialization/four-tool listing and local client setup smoke checks in isolated environments (28 December 2026). No real vault, live credential or tool invocation was used. The development candidate is not a published release, and this evidence does not prove client-specific UI, timeouts or approval/cancellation behavior. Verify each local client with the harmless test below before connecting a real secret.
+
+### Claude Code
 
 ```bash
 claude mcp add --scope user keynod -- "$(command -v keynod)" mcp
 ```
 
-Your shell fills in the full path of your `keynod`; Claude Code may start with a shorter `PATH` than your terminal's. `keynod mcp --help` prints the same line with the path written out.
-
-For one project, shared with everyone who clones it, add a `.mcp.json` at its root:
+For a trusted single project, use a `.mcp.json` at its root instead:
 
 ```json
 {
   "mcpServers": {
-    "keynod": { "command": "keynod", "args": ["mcp"] }
+    "keynod": {
+      "command": "/Users/YOUR_NAME/.local/bin/keynod",
+      "args": ["mcp"]
+    }
   }
 }
 ```
 
-Restart Claude Code, then check that `/mcp` lists `keynod` as connected. The server doesn't start Keynod until a tool needs it; then it starts the app the way `keynod` always does.
+Replace `YOUR_NAME` with your actual username, or use the absolute path printed by `command -v keynod`. Do not commit a machine-specific config with your username. Restart Claude Code and check `/mcp` lists `keynod` as connected. See [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp).
+
+### Codex
+
+```bash
+codex mcp add keynod -- "$(command -v keynod)" mcp
+codex mcp list
+```
+
+In `~/.codex/config.toml`, existing Codex local hosts share this MCP configuration. Edit the existing Keynod table (do not create duplicate tables):
+
+```toml
+[mcp_servers.keynod]
+command = "/Users/YOUR_NAME/.local/bin/keynod"
+args = ["mcp"]
+tool_timeout_sec = 600
+```
+
+Confirm the path and connection in the desktop MCP settings or CLI list; restart the local session as needed. See [OpenAI's MCP guide](https://learn.chatgpt.com/docs/extend/mcp?surface=cli). This is separate from the Keynod plugin/hook integration.
+
+### Claude Desktop
+
+In Claude Desktop, go to **Settings → Developer → Edit Config**, and merge the following entry into the existing `mcpServers` object in `~/Library/Application Support/Claude/claude_desktop_config.json`. Do not overwrite other servers.
+
+```json
+{
+  "mcpServers": {
+    "keynod": {
+      "command": "/Users/YOUR_NAME/.local/bin/keynod",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Replace the path, quit and reopen Claude Desktop, and verify it lists the Keynod tools. See the [official local MCP connection guide](https://modelcontextprotocol.io/docs/develop/connect-local-servers).
+
+### Google Antigravity
+
+For Antigravity CLI:
+
+```bash
+agy mcp add --type stdio keynod "$(command -v keynod)" mcp
+agy mcp list
+```
+
+For the App or IDE, open the MCP Servers panel under Customizations (if needed switch the interface to Software Engineering). Use the configuration file path shown in its MCP settings, typically `~/.gemini/config/mcp_config.json`. Merge the entry into the existing `mcpServers` object:
+
+```json
+{
+  "mcpServers": {
+    "keynod": {
+      "command": "/Users/YOUR_NAME/.local/bin/keynod",
+      "args": ["mcp"],
+      "timeoutSeconds": 600
+    }
+  }
+}
+```
+
+Reload the MCP panel and confirm connected status and the expected tools. See [Google's official MCP documentation](https://antigravity.google/docs/mcp/).
+
+### First connection and fake-key smoke test
+
+In your own terminal or Keynod window, add **Keynod demo/Key** with a made-up value (see [quick start](../README.md#quick-start-with-a-fake-key)). Never use a real credential for this test.
+
+1. Ask the local agent to call `list_secrets` with query `Keynod demo`. It should return the reference, not the value.
+2. Ask it to call `run_with_secrets` with the following arguments. Verify the exact command in the biometric prompt; approve only this fake-key test:
+
+   ```json
+   {
+     "command": ["/usr/bin/printenv", "DEMO_TOKEN"],
+     "env": {"DEMO_TOKEN":"Keynod demo/Key"}
+   }
+   ```
+
+   Expected captured output: `<concealed>`.
+3. Repeat from a new session if available; deny the approval. Confirm no command runs and the client reports denial. Cancel a pending test request and verify its dialog closes. If your client times out first, allow up to 600 seconds where its settings support it.
+4. Remove the synthetic test secret yourself; do not ask agents to delete or reveal secrets.
+
+The server starts the app only when it needs it. Local tool setup does not grant a cloud service direct access to the Mac vault. Each approved command can exercise the secret's permissions, including network operations; read what you approve.
 
 ## Tools
 
@@ -60,7 +151,7 @@ The server starts this in its own process:
 keynod run --env OPENAI_API_KEY=OpenAI/Key -- npm test
 ```
 
-1. Keynod asks you to approve it, with Touch ID on your Mac or Face ID on your iPhone (Remote Mode). The dialog shows the real program, its arguments, the folder, the fields, and who is asking: `claude ← keynod mcp`. Because Claude Code is in the chain, every run asks; there is no 5-minute repeat window. You can let one exact run repeat for some minutes, from Recent Approvals in the app ([how](commands/run.md#letting-a-run-repeat)).
+1. Keynod asks you to approve it, with Touch ID on your Mac or Face ID on your iPhone (Remote Mode). The dialog shows the real program, its arguments, the folder, the fields, and who is asking: `claude ← keynod mcp`. Because the command came through MCP, every run asks regardless of the MCP client; there is no default 5-minute repeat window. You can let one exact run repeat for some minutes, from Recent Approvals in the app ([how](commands/run.md#letting-a-run-repeat)).
 2. The command runs with the values in its environment (or, for `files`, in `0600` temporary files whose paths are in the variables).
 3. Its output goes back to Claude with each value, and its base64, base64url, URL-encoded, hex and JSON-string forms, replaced with `<concealed>`. Keys that Key Catcher recognises are replaced too. Long output is cut in the middle (the first and last 32 KB are kept).
 
