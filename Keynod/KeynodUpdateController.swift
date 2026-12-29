@@ -226,6 +226,10 @@ final class KeynodUpdateController: ObservableObject {
         }
     }
 
+    /// Replaces the "requests remain paused" recovery text, which stops being
+    /// true once the vault is open.
+    static let vaultOpenUpdateUnfinished="Your vault is open. The last update was not confirmed complete, so updates stay off. To finish it, quit and reopen Keynod."
+
     /// Set by the app delegate when it seals admission for recovery.
     var openVaultFromRecovery:(@MainActor (UpdateLaunchInterlock.Lease)->Bool)?
 
@@ -246,6 +250,7 @@ final class KeynodUpdateController: ObservableObject {
                   open(lease) else{throw UpdateError.invalidTransition}
             recoveryCanVerify=false
             openVaultFromRecovery=nil
+            statusMessage=Self.vaultOpenUpdateUnfinished
         }catch{
             VaultSession.shared.lock()
             statusMessage="The vault was not opened. Approve the macOS prompt to open it, and make sure no update is still running."
@@ -309,7 +314,10 @@ final class KeynodUpdateController: ObservableObject {
     }
 
     func check(manualRequest:Bool=true) async {
-        guard !recoveryOnlyMode else{return}
+        guard !recoveryOnlyMode else{
+            if manualRequest,!busy{await manualDownload(Self.vaultOpenUpdateUnfinished)}
+            return
+        }
         guard manualRequest || UserDefaults.standard.object(forKey:Prefs.Key.automaticUpdateChecks) as? Bool != false else{return}
         guard !busy else{return}
         guard !recoveryBlocked,interlock.status() == .clear else{
