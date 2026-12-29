@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             // authenticated recovery operation. No vault views/export, self
             // tests, phone sync, pasteboard watcher or fresh key creation.
             CLIServer.shared.start(startupMode:startupMode)
+            offerVaultDuringRecovery(ticket:startupTicket)
             KeynodUpdateController.shared.activateManualRecovery()
             openRecoveryWindow()
             return
@@ -112,12 +113,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 },
                 onRecovery:{[weak self] in
                     self?.waitingForCandidate=false
+                    self?.offerVaultDuringRecovery(ticket:ticket)
                     KeynodUpdateController.shared.activateManualRecovery()
                     self?.openRecoveryWindow()
                 })
             return
         }
         startNormalUserInterface(candidateStartup:false)
+    }
+
+    @MainActor private func offerVaultDuringRecovery(ticket:UpdateAdmissionGate.Drain?) {
+        guard let ticket else{return}
+        KeynodUpdateController.shared.openVaultFromRecovery={[weak self] lease in
+            guard let self,CLIServer.shared.grantRecoveryAccess(lease,ticket:ticket) else{return false}
+            Store.shared.updateInProgress=false
+            let window=self.recoveryWindow
+            self.recoveryWindow=nil
+            window?.close()
+            UserDefaults.standard.register(defaults:[Prefs.Key.keyCatcherEnabled:true])
+            _=KeyCatcher.rules
+            self.startNormalUserInterface(candidateStartup:true)
+            self.openMain(select:nil)
+            return true
+        }
     }
 
     @MainActor private func startNormalUserInterface(candidateStartup:Bool) {
@@ -358,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     // MARK: Recovery-only window
 
     @MainActor private func openRecoveryWindow() {
-        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:520,height:310),
+        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:520,height:380),
             styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
         window.title="Keynod Update Recovery"
         window.isReleasedWhenClosed=false

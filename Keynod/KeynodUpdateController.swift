@@ -210,6 +210,32 @@ final class KeynodUpdateController: ObservableObject {
         }
     }
 
+    /// Set by the app delegate when it seals admission for recovery.
+    var openVaultFromRecovery:(@MainActor (UpdateLaunchInterlock.Lease)->Bool)?
+
+    /// An unfinished update must not keep people from their own secrets. The
+    /// existing protected keys and sealed vault must verify, no helper may be
+    /// running, and macOS must approve. The marker stays, so updates remain
+    /// off and the next launch returns to recovery.
+    func openVaultWithoutFinishingUpdate() async {
+        guard recoveryOnlyMode,recoveryCanVerify,!busy,!recoveryCompleted,let open=openVaultFromRecovery,
+              Store.shared.healthyProtectedContinuity,CLIServer.shared.healthyProtectedContinuity else{return}
+        busy=true;recoveryBusy=true
+        defer{busy=false;recoveryBusy=false}
+        VaultSession.shared.lock()
+        do {
+            _=try await VaultSession.shared.unlock(reason:"open your vault without finishing the interrupted update")
+            let lease=try interlock.claimVaultAccess()
+            guard Store.shared.healthyProtectedContinuity,CLIServer.shared.healthyProtectedContinuity,
+                  open(lease) else{throw UpdateError.invalidTransition}
+            recoveryCanVerify=false
+            openVaultFromRecovery=nil
+        }catch{
+            VaultSession.shared.lock()
+            statusMessage="The vault was not opened. Approve the macOS prompt to open it, and make sure no update is still running."
+        }
+    }
+
     func verifyManualRecovery() async {
         guard recoveryOnlyMode,recoveryCanVerify,!busy,!recoveryCompleted,
               !interlock.helperIsActive(),

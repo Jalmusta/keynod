@@ -23,6 +23,20 @@ final class CLIServer {
     private var requestLimit = SecretRequestLimit()
     private var started = false
     private(set) var isListening = false
+    /// Set once, after the person approved opening the vault with an unfinished
+    /// update. Read from connection threads.
+    private let recoveryAccessLock = NSLock()
+    private var recoveryAccess: UpdateLaunchInterlock.Lease?
+    private var recoveryAccessGranted: Bool { recoveryAccessLock.withLock { recoveryAccess != nil } }
+
+    /// Opens admission without clearing the update marker.
+    func grantRecoveryAccess(_ lease: UpdateLaunchInterlock.Lease, ticket: UpdateAdmissionGate.Drain) -> Bool {
+        recoveryAccessLock.withLock {
+            guard recoveryAccess == nil, updateAdmission.cancel(ticket) else { return false }
+            recoveryAccess = lease
+            return true
+        }
+    }
     private var channelKey: SymmetricKey?
 
     /// What the keychain said when the channel key was set up. `.file` means it
@@ -154,7 +168,8 @@ final class CLIServer {
         // Only authenticated requests are counted. Hold the permit until the
         // sealed response has been delivered or the connection fails; do not
         // interrupt a request mid-approval or while returning its result.
-        guard UpdateLaunchInterlock(directory:Store.dataDir).status() == .clear,
+        guard UpdateLaunchInterlock.admitsRequests(status: UpdateLaunchInterlock(directory:Store.dataDir).status(),
+                                                   vaultAccessGranted: recoveryAccessGranted),
               let permit = updateAdmission.admit() else {
             let refusal = CLIResponse.failure("Keynod update or recovery has paused vault requests. Review the Keynod app before retrying.")
             if let data = try? JSONEncoder().encode(refusal) { try? session.send(data) }

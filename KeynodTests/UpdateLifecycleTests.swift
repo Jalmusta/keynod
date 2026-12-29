@@ -350,6 +350,46 @@ final class UpdateLifecycleTests: XCTestCase {
         XCTAssertThrowsError(try marker.begin(transaction:UUID()))
     }
 
+    func testVaultAccessKeepsMarkerAndExcludesHelper() throws {
+        let marker=UpdateLaunchInterlock(directory:directory)
+        XCTAssertThrowsError(try marker.claimVaultAccess(),"nothing to recover from")
+        let tx=UUID()
+        XCTAssertTrue(try marker.begin(transaction:tx))
+        do {
+            let helper=try marker.claimHelper(transaction:tx)
+            XCTAssertThrowsError(try marker.claimVaultAccess(),"a running helper keeps the vault closed")
+            withExtendedLifetime(helper){}
+        }
+        do {
+            let access=try marker.claimVaultAccess()
+            XCTAssertEqual(marker.status(),.pending(tx))
+            XCTAssertThrowsError(try marker.claimHelper(transaction:tx))
+            XCTAssertThrowsError(try marker.withLaunchPermit{})
+            withExtendedLifetime(access){}
+        }
+        XCTAssertEqual(marker.status(),.pending(tx),"updates stay blocked afterwards")
+        XCTAssertEqual(UpdateLaunchInterlock.startupMode(status:marker.status(),helperActive:false,candidateRequested:false),.recovery)
+    }
+
+    func testVaultAccessWithDamagedMarkerLeavesItUntouched() throws {
+        let marker=UpdateLaunchInterlock(directory:directory)
+        let file=directory.appendingPathComponent("verqod-update.pending")
+        try Data("trunc".utf8).write(to:file)
+        XCTAssertEqual(chmod(file.path,0o600),0)
+        XCTAssertEqual(marker.status(),.unavailable)
+        let access=try marker.claimVaultAccess()
+        withExtendedLifetime(access){}
+        XCTAssertEqual(try Data(contentsOf:file),Data("trunc".utf8))
+    }
+
+    func testRequestsNeedAClearMarkerOrExplicitApproval() {
+        for status:UpdateLaunchInterlock.Status in [.pending(UUID()),.unavailable] {
+            XCTAssertFalse(UpdateLaunchInterlock.admitsRequests(status:status,vaultAccessGranted:false))
+            XCTAssertTrue(UpdateLaunchInterlock.admitsRequests(status:status,vaultAccessGranted:true))
+        }
+        XCTAssertTrue(UpdateLaunchInterlock.admitsRequests(status:.clear,vaultAccessGranted:false))
+    }
+
     func testNonregularHelperLockIsUnavailableNotActive() throws {
         let marker=UpdateLaunchInterlock(directory:directory)
         let target=directory.appendingPathComponent("target")

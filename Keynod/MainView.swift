@@ -320,6 +320,11 @@ struct KeynodRecoveryView: View {
                 .fixedSize(horizontal:false,vertical:true)
             SwiftUI.Link("Official Keynod releases",
                  destination:URL(string:"https://github.com/OnurrUgur/keynod/releases")!)
+            Text("You can open your vault now and finish the update later. Updates stay off until then.")
+                .fixedSize(horizontal:false,vertical:true)
+            Button("Open Vault…"){
+                Task { @MainActor in await updates.openVaultWithoutFinishingUpdate() }
+            }.disabled(!updates.recoveryCanVerify || updates.recoveryBusy || updates.recoveryCompleted)
             Spacer()
             HStack {
                 Button("Verify & Clear Recovery Lock…"){
@@ -330,6 +335,6 @@ struct KeynodRecoveryView: View {
                     NSApp.terminate(nil)
                 }.disabled(updates.recoveryBusy)
             }
-        }.padding(24).frame(width:520,height:310)
+        }.padding(24).frame(width:520,height:380)
     }
 }

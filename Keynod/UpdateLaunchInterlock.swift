@@ -261,6 +261,23 @@ struct UpdateLaunchInterlock {
         return true
     }
 
+    /// Lets the person use the vault while an unfinished update stays
+    /// unresolved. It keeps the marker, grants no update authority, and holds
+    /// the helper's exclusive lock for this process's lifetime, so no helper
+    /// can replace the app while the vault is open.
+    func claimVaultAccess()throws->Lease {
+        let dir=openDirectory()
+        guard dir>=0 else{throw Failure()}
+        defer{close(dir)}
+        let lease=try lock(dir,name:Self.helperLock,how:LOCK_EX)
+        guard readStatus(dir) != .clear else{throw Failure()}
+        return lease
+    }
+    /// Requests need no pending update, or this process's explicit approval.
+    static func admitsRequests(status:Status,vaultAccessGranted:Bool)->Bool {
+        status == .clear || vaultAccessGranted
+    }
+
     /// A crash can leave a private regular marker partly written. This
     /// record binds its actual inode, stat times and byte hash without
     /// pretending a truncated value contains an original transaction UUID.
